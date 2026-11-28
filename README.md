@@ -42,6 +42,8 @@ See the [Milestone 1 audit, design and test record](docs/milestone-1.md), [roadm
 
 ## Native iPhone player
 
+Cirrus Retro 0.4.1 requires iOS 26.0 or later and builds with the iOS 27 SDK on the hosted `xcode-27` runner.
+
 Milestone 2 is merged; the owner confirmed TestFlight installation and playback of two NSF tracks on iPhone. iPad-specific development is deferred.
 
 In Library, tap **+** to import one or more NSF, SPC or supported VGM files from Files. The app saves local copies for offline use and detects duplicates by file contents. Existing installations automatically bring their previous saved recording into the library. Search by title, artist, copyright, filename or format. Open a recording to play a track or add it to the queue. In Playback, use **Play Next** to start the queue or skip ahead. Tracks also advance automatically when playback finishes. The queue lasts for the current app session. Swipe a recording in Library to remove the app’s copy and its queued tracks. See the [supported formats, dependency audit and personal iPhone checks](docs/milestone-3a.md). The hosted macOS workflow builds for device and runs simulator tests without Apple signing credentials. See the [native build, playback design and personal installation guide](docs/milestone-2.md).
@@ -50,7 +52,7 @@ In Library, tap **+** to import one or more NSF, SPC or supported VGM files from
 
 Playback continues when you switch apps or lock the phone. The Lock Screen, Control Center and headset controls share the app's playback session. **Next** plays the first queued track, falling back to the next track in the recording. **Previous** returns to the preceding selection and puts the track you left at the front of Up Next. After an interruption, playback resumes if iOS permits it and you were still listening. Disconnecting the audio device pauses playback.
 
-For 0.4.0, use the [iPhone acceptance checklist and renewal plan](docs/milestone-4.md).
+For 0.4.1, use the [iPhone acceptance checklist and renewal plan](docs/milestone-4.md).
 
 #### Physical acceptance for 0.3.2
 
