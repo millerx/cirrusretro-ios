@@ -12,7 +12,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | 4 · Sustainable personal-use release | 0.4.0 |
 | Maintenance · iOS 26 minimum | 0.4.1 |
 
-Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and personally clicks Merge pull request in GitHub. Agents may approve eligible protected owner-testflight deployments, but never merge PRs.
+Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
 ## 1. Feasibility and portable NSF prototype (complete)
 - Audit upstream engines, dependency versions, licenses and native portability; document potential distribution constraints.
