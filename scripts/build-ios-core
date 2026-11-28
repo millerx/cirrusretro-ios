@@ -13,7 +13,7 @@ for sdk in iphoneos iphonesimulator; do
   fi
   cmake -S . -B "$build" -G 'Unix Makefiles' -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_OSX_SYSROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" \
-    -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+    -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release "${args[@]}"
   cmake --build "$build" --target cirrus_nsf --parallel 3
   xcrun libtool -static -o "$build/libCirrusNSF.a" "$build/libcirrus_nsf.a" \

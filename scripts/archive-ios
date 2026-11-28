@@ -24,9 +24,21 @@ test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.cirrusretro.play
 test "$(plutil -extract CFBundleVersion raw "$plist")" = "$build_number"
 test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$plist")" = AppIcon
 test -s "$app/Assets.car"
-test "$(plutil -extract MinimumOSVersion raw "$plist")" = 16.0
 test "$(plutil -extract UIBackgroundModes.0 raw "$plist")" = audio
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
 archive_sdk=$(plutil -extract DTSDKName raw "$plist")
+minimum_os=$(plutil -extract MinimumOSVersion raw "$plist")
 [[ "$archive_sdk" == "iphoneos$sdk" ]]
-echo "Archived Cirrus Retro $version ($build_number) with $archive_sdk, minimum iOS 16.0"
+[[ "$minimum_os" == 26.0 ]]
+
+executable=$(plutil -extract CFBundleExecutable raw "$plist")
+build_version=$(xcrun vtool -show-build "$app/$executable")
+binary_platform=$(awk '$1 == "platform" {print $2}' <<< "$build_version")
+binary_minimum_os=$(awk '$1 == "minos" {print $2}' <<< "$build_version")
+binary_sdk=$(awk '$1 == "sdk" {print $2}' <<< "$build_version")
+if [[ "$binary_platform" != IOS || "$binary_minimum_os" != "$minimum_os" ||
+      ( "$binary_sdk" != "$sdk" && "$binary_sdk.0" != "$sdk" ) ]]; then
+  printf 'Unexpected executable build version:\n%s\n' "$build_version" >&2
+  exit 1
+fi
+echo "Archived Cirrus Retro $version ($build_number) with $archive_sdk, minimum iOS $minimum_os (verified in Info.plist and Mach-O)"

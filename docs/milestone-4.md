@@ -2,7 +2,7 @@
 
 ## Update and verify on iPhone
 
-1. Before updating, note your library count and a distinctive recording, filename and track. Keep the original Files copies. In TestFlight, **Update** over the installed app, check version 0.4.0 and the build number from the PR, then reopen offline. Check the count, search, tracks and duplicate import.
+1. Before updating, note your library count and a distinctive recording, filename and track. Keep the original Files copies. In TestFlight, **Update** over the installed app, check version 0.4.1 and the build number from the PR, then reopen offline. Check the count, search, tracks and duplicate import.
 2. Play both NSF pitches, an SPC and a finite VGM. Queue another recording behind the VGM, lock the phone through the transition, and check sound, title, Play/Pause and Next/Previous. Try Siri while playing and paused, then disconnect and reconnect headphones.
 3. Use VoiceOver and a large accessibility text size. Find Import, open a recording, distinguish Play from Add to queue for the same track, hear the playing state and reach the transport controls.
 4. For a sustained run, use an unplugged iPhone, a fixed route/volume and a locked screen. Queue enough music for an hour. Record device model, iOS, route, elapsed time, start/end battery %, heat, dropouts and any termination. Compare with the previous build or repeat under the same conditions if drain looks unusual. If a Mac with Instruments is available, compare process memory after warm-up and at the end. Report unavailable measurements as such.
