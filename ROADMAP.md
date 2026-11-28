@@ -57,10 +57,17 @@ Milestone 3B merged via PR #5. Owner physical iPhone acceptance passed on 0.3.1 
 
 Milestone 3C merged via PR #6; owner confirmed full physical iPhone acceptance on TestFlight 0.3.2 (6). Hosted Linux and 13 app-hosted iPhone tests passed. MVP complete.
 
-## 4. Sustainable personal-use release (current)
+## 4. Sustainable personal-use release (complete)
 - Establish sustainable owner-only TestFlight renewal using existing protected delivery infrastructure; document expiration and credential renewal, recovery and minimal owner actions. Evaluate battery, memory, audio fidelity and accessibility with measurable checks; preserve library data and playback behavior. Optional external sharing remains deferred unless separately authorized.
 - Review licensing, attribution and naming before any external binary sharing; public App Store release is not planned.
 - Acceptance: reviewed 0.4.0 personal TestFlight delivery, green CI, owner iPhone regression acceptance, documented sustainable renewal and recovery. Additional formats, playlists, channel controls and visualizations remain post-MVP backlog.
+
+Owner reports Milestone 4 complete.
+
+## Maintenance release 0.4.1 (current)
+- Retain iOS 27 SDK and working hosted toolchain; raise minimum deployment target to iOS 26.0 with owner approval. Owner device runs iOS 27.
+- Prefer current major iOS generation and its predecessor as a planning baseline, reassessed annually; do not automatically raise deployment target without owner approval.
+- Verify archive SDK and minimum OS, remove only straightforward obsolete compatibility paths, preserve library and playback, run normal review/CI and owner TestFlight acceptance before merge.
 
 ## Maintenance and deferred work
 See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow-up verification.
