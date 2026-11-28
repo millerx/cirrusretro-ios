@@ -72,6 +72,31 @@ final class PackageTests: XCTestCase {
         }
     }
 
+    func testRepairAndInterruptedStaging() throws {
+        let fs = FileManager.default
+        let root = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fs.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        let bytes = try pack("pitch-r1")
+        XCTAssertTrue(try store.install(bytes))
+        let original = try XCTUnwrap(store.contents().items.first)
+        let dir = root.appendingPathComponent("CirrusCollections/pitch-pair")
+        let orphan = dir.appendingPathComponent(UUID().uuidString)
+        try fs.createDirectory(at: orphan, withIntermediateDirectories: true)
+        let relaunched = CollectionStore(applicationSupport: root)
+        XCTAssertEqual(try relaunched.contents().items.first?.generation, original.generation)
+        XCTAssertFalse(fs.fileExists(atPath: orphan.path))
+        let file = try XCTUnwrap(original.manifest.files.first)
+        let oldMedia = dir.appendingPathComponent(original.generation.uuidString).appendingPathComponent(file.sha256)
+        try Data([0]).write(to: oldMedia)
+        XCTAssertTrue(try relaunched.install(bytes))
+        let repaired = try XCTUnwrap(store.contents().items.first)
+        XCTAssertEqual(original.manifest, repaired.manifest)
+        XCTAssertNotEqual(original.generation, repaired.generation)
+        XCTAssertFalse(fs.fileExists(atPath: oldMedia.path))
+        XCTAssertFalse(try store.install(bytes))
+    }
+
     func testOfflineInstallUpgradeConflictAndRemoval() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -22,7 +22,8 @@ struct CollectionStore {
     private func pointer(_ folder: URL) -> URL { folder.appendingPathComponent("current.json") }
     private func current(in dir: URL) throws -> InstalledCollection {
         let state = try JSONDecoder().decode(InstalledCollection.self, from: Data(contentsOf: pointer(dir)))
-        guard state.id == dir.lastPathComponent else { throw PlayerFailure("Invalid installed collection identity") }
+        guard state.id == dir.lastPathComponent,
+              Set(state.manifest.files.map(\.path)).count == state.manifest.files.count else { throw PlayerFailure("Invalid installed collection identity") }
         return state
     }
 
@@ -67,9 +68,15 @@ struct CollectionStore {
             let old = try current(in: dir)
             if old.manifest.revision == manifest.revision {
                 guard old.manifest == manifest else { throw PlayerFailure("Different contents at the installed revision") }
-                return false
+                // A matching archive can also restore missing or damaged offline media.
+                let saved = dir.appendingPathComponent(old.generation.uuidString)
+                let intact = Set(manifest.files.map(\.sha256)).allSatisfy { hash in
+                    guard let data = try? MusicImport.read(saved.appendingPathComponent(hash)) else { return false }
+                    return Recording.contentID(data) == hash
+                }
+                if intact { return false }
             }
-            guard manifest.revision > old.manifest.revision else { throw PlayerFailure("A newer revision is installed") }
+            guard manifest.revision >= old.manifest.revision else { throw PlayerFailure("A newer revision is installed") }
             let previous = old.manifest.entityKinds, next = manifest.entityKinds
             guard old.retired.isDisjoint(with: next.keys),
                   previous.allSatisfy({ key, kind in next[key] == nil || next[key] == kind }) else {
