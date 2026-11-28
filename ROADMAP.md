@@ -11,7 +11,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | 3C · Native music experience | 0.3.2 |
 | 4 · Sustainable personal-use release | 0.4.0 |
 
-Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly approves merging it into `main`.
+Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and personally clicks Merge pull request in GitHub. Agents may approve eligible protected owner-testflight deployments, but never merge PRs.
 
 ## 1. Feasibility and portable NSF prototype (complete)
 - Audit upstream engines, dependency versions, licenses and native portability; document potential distribution constraints.
