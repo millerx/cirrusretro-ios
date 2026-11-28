@@ -27,8 +27,19 @@ struct PlayerView: View {
                 List {
                     if model.importing { ProgressView("Importing…") }
                     if let message = model.libraryMessage { Text(message) }
-                    if model.recordings.isEmpty && !model.busy {
-                        Text("Import NSF, SPC or VGM files to start your library.")
+                    if !model.collections.isEmpty {
+                        Section("Collections") {
+                            ForEach(model.collections) { collection in
+                                NavigationLink {
+                                    CollectionView(model: model, id: collection.id) { tab = 1 }
+                                } label: {
+                                    Text(verbatim: "\(collection.id) · r\(collection.manifest.revision)")
+                                }
+                            }
+                        }
+                    }
+                    if model.recordings.isEmpty && model.collections.isEmpty && !model.busy {
+                        Text("Import a cirruspack, NSF, SPC or VGM file to start your library.")
                             .foregroundStyle(.secondary)
                     } else if visibleRecordings.isEmpty && !query.isEmpty {
                         Text("No matching recordings").foregroundStyle(.secondary)
@@ -58,7 +69,7 @@ struct PlayerView: View {
                             .disabled(model.busy)
                     }
                 }
-                .fileImporter(isPresented: $choosing, allowedContentTypes: [.data],
+                .fileImporter(isPresented: $choosing, allowedContentTypes: [.data, UTType(importedAs: "org.cirrusretro.cirruspack")],
                               allowsMultipleSelection: true) { result in
                     switch result {
                     case .success(let urls): model.open(urls)
@@ -91,6 +102,48 @@ struct PlayerView: View {
         if !item.available { return "File missing" }
         return [item.metadata.artist, item.metadata.format.rawValue]
             .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+private struct CollectionView: View {
+    @ObservedObject var model: PlayerModel
+    let id: String
+    let showPlayback: () -> Void
+    @State private var confirmingRemoval = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let collection = model.collections.first(where: { $0.id == id }) {
+            let inventory = Dictionary(uniqueKeysWithValues: collection.manifest.files.map { ($0.path, $0) })
+            List {
+                ForEach(collection.manifest.games) { game in
+                    Section {
+                        ForEach(game.soundtracks) { soundtrack in
+                            DisclosureGroup {
+                                ForEach(soundtrack.tracks) { track in
+                                    Button {
+                                        model.play(track, in: collection, inventory: inventory)
+                                        showPlayback()
+                                    } label: {
+                                        Label(track.title, systemImage: "play")
+                                    }
+                                    .disabled(model.busy)
+                                }
+                            } label: { Text(verbatim: soundtrack.title) }
+                        }
+                    } header: { Text(verbatim: "\(game.title) · \(game.release_region)") }
+                }
+                Button("Remove Collection", role: .destructive) { confirmingRemoval = true }
+                    .disabled(model.busy)
+            }
+            .navigationTitle(collection.id)
+            .confirmationDialog("Remove this collection and its offline music?", isPresented: $confirmingRemoval) {
+                Button("Remove Collection", role: .destructive) {
+                    model.remove(collection)
+                    dismiss()
+                }
+            }
+        } else { Text("Collection unavailable") }
     }
 }
 
@@ -160,10 +213,14 @@ private struct NowPlayingView: View {
             if let recording = snapshot.recording {
                 Section("Now Playing") {
                     Text(recording.title)
-                    Picker("Track", selection: Binding(get: { playback.track }, set: model.select)) {
-                        ForEach(0..<playback.count, id: \.self) { track in
-                            Text("\(track + 1) of \(playback.count)").tag(track)
+                    if recording.collectionID == nil {
+                        Picker("Track", selection: Binding(get: { playback.track }, set: model.select)) {
+                            ForEach(0..<playback.count, id: \.self) { track in
+                                Text("\(track + 1) of \(playback.count)").tag(track)
+                            }
                         }
+                    } else {
+                        LabeledContent("Subsong", value: String(playback.track + 1))
                     }
                     LabeledContent("Status", value: playback.transport.rawValue)
                     if playback.transport == .playing {

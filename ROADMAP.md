@@ -11,6 +11,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | 3C · Native music experience | 0.3.2 |
 | 4 · Sustainable personal-use release | 0.4.0 |
 | Maintenance · iOS 26 minimum | 0.4.1 |
+| 5A · Package import and validation | 0.5.0 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
@@ -65,10 +66,21 @@ Milestone 3C merged via PR #6; owner confirmed full physical iPhone acceptance o
 
 Owner reports Milestone 4 complete.
 
-## Maintenance release 0.4.1 (current)
+## Maintenance release 0.4.1
 - Retain iOS 27 SDK and working hosted toolchain; raise minimum deployment target to iOS 26.0 with owner approval. Owner device runs iOS 27.
 - Prefer current major iOS generation and its predecessor as a planning baseline, reassessed annually; do not automatically raise deployment target without owner approval.
 - Verify archive SDK and minimum OS, remove only straightforward obsolete compatibility paths, preserve library and playback, run normal review/CI and owner TestFlight acceptance before merge.
 
 ## Maintenance and deferred work
 See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow-up verification.
+
+## 5. Packaged music library
+
+| Milestone | App version | Scope and acceptance |
+| --- | --- | --- |
+| M5A · Package import and validation (in progress) | 0.5.0 | Import v1 packages from Files, validate every member, commit offline revisions atomically, preserve identities, play mapped subsongs and remove collections. Use the pinned Builder examples and the [physical acceptance procedure](docs/milestone-5a.md). |
+| M5B · Hierarchical music library (proposed) | 0.5.1 | Browse collections, games, soundtracks and tracks across the on-device library. |
+| M5C · Track duration and playback policies (proposed) | 0.5.2 | Define duration sources, fallback timing and loop/fade policy with Builder. |
+| M5D · Shuffle, repeat and favorites (proposed) | 0.5.3 | Add listening controls and local preferences keyed by stable identity. |
+| M5E · NES integration (proposed) | 0.5.4 | Accept a privately curated real NES collection across both projects, including scale and revision behavior. |
+| M6 · UI polish (proposed) | 0.6.0 | Refine the verified library and playback experience. |
