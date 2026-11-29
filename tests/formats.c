@@ -32,7 +32,8 @@ int main(int argc, char **argv)
     CHECK(cr_music_get_timing(music, 1, &timing));
     if (!strcmp(argv[2], "spc")) {
         CHECK(timing.kind == CR_TIMING_UNKNOWN);
-        const char *fields[] = {"00300125", "3   0125", "0x300125", "0030x125", "00300125"};
+        memcpy(data + 0x9e, "01/23/2026", 10);
+        const char *fields[] = {"00300125", "3  00125", "0x300125", "0030x125", "00300125"};
         for (unsigned i = 0; i < 5; ++i) {
             memcpy(data + 0xa9, fields[i], 8);
             if (i == 4)
@@ -40,13 +41,24 @@ int main(int argc, char **argv)
             cr_music *tagged = NULL;
             CHECK(!cr_music_open(data, size, &tagged));
             CHECK(!cr_music_get_timing(tagged, 0, &timing));
-            CHECK(timing.kind == (i == 0 ? CR_TIMING_FINITE : CR_TIMING_UNKNOWN));
-            if (i == 0) {
+            CHECK(timing.kind == (i <= 1 ? CR_TIMING_FINITE : CR_TIMING_UNKNOWN));
+            if (i <= 1) {
                 CHECK(timing.body_frames == 3 * CR_MUSIC_RATE);
                 CHECK(timing.fade_frames == 5513);
             }
             cr_music_close(tagged);
         }
+        /* Binary seconds 0x003031 spell ASCII "10" with NUL padding. */
+        data[0x23] = 0x1a;
+        memset(data + 0x9e, 0, 0xd1 - 0x9e);
+        data[0xa9] = 0x31;
+        data[0xaa] = 0x30;
+        cr_music *ambiguous = NULL;
+        CHECK(!cr_music_open(data, size, &ambiguous));
+        CHECK(!cr_music_get_timing(ambiguous, 0, &timing));
+        CHECK(timing.kind == CR_TIMING_UNKNOWN);
+        CHECK(cr_resolve_playback(NULL, timing, CR_MUSIC_MAX_TRACK_FRAMES).total_frames == 185 * CR_MUSIC_RATE);
+        cr_music_close(ambiguous);
     } else if (!strcmp(argv[2], "dac")) {
         CHECK(timing.kind == CR_TIMING_LOOP && timing.body_frames == 0 && timing.loop_frames == 80);
     } else {

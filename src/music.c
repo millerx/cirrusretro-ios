@@ -49,9 +49,23 @@ static const char *validate_nsf(const uint8_t *b, size_t size, size_t *engine_si
     return NULL;
 }
 
-/* ID666 text uses three ASCII seconds and five ASCII fade milliseconds.
-   Accept full-width decimal fields or trailing NUL/space padding. Ambiguous
-   one-byte values can also be binary ID666, so leave those durations unknown. */
+/* ID666 has no text/binary discriminator. A complete ASCII dump date in the
+   fixed date slot distinguishes text from a binary date and its reserved bytes.
+   Without that independent evidence, even several ASCII digits can be binary. */
+static int text_spc_date(const uint8_t *date)
+{
+    for (unsigned i = 0; i < 10; ++i) {
+        if (i == 2 || i == 5) {
+            if (date[i] != '/')
+                return 0;
+        } else if (date[i] < '0' || date[i] > '9') {
+            return 0;
+        }
+    }
+    return date[10] == 0 || date[10] == ' ';
+}
+
+/* ASCII decimal, optionally followed by NUL/space padding. */
 static int decimal_field(const uint8_t *field, unsigned size, unsigned *value)
 {
     unsigned i = 0;
@@ -59,8 +73,6 @@ static int decimal_field(const uint8_t *field, unsigned size, unsigned *value)
     while (i < size && field[i] >= '0' && field[i] <= '9') {
         *value = *value * 10 + (field[i++] - '0');
     }
-    if (i == 1 && *value != 0)
-        return 0;
     while (i < size && (!field[i] || field[i] == ' '))
         ++i;
     return i == size;
@@ -99,7 +111,8 @@ const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
         info.track_count = 1;
         if (bytes[0x23] == 0x1a) {
             unsigned seconds, fade_ms;
-            if (decimal_field(bytes + 0xa9, 3, &seconds) && seconds > 0 &&
+            if (text_spc_date(bytes + 0x9e) && decimal_field(bytes + 0xa9, 3, &seconds) &&
+                seconds > 0 &&
                 decimal_field(bytes + 0xac, 5, &fade_ms)) {
                 timing.kind = CR_TIMING_FINITE;
                 timing.body_frames = (uint64_t)seconds * CR_MUSIC_RATE;
