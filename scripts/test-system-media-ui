@@ -39,12 +39,25 @@ scripts/install-media-ui-reference "$out" "$udid"
 status=0
 tests=(testFirstPullDownAfterStopThenReplay testFirstPullDownDuringPlayThenStopAndReplay
        testReplayWithoutVisitingSheetWhileStopped testTrackOneControlsOnNotificationCenterCoverSheet testAVKitReferenceOnCoverSheet)
+mkdir -p "$out/evidence"
 for test in "${tests[@]}"; do
+  case "$test" in
+    testFirstPullDown*|testReplayWithout*) printf 'awaiting playback report' | xcrun simctl pbcopy "$udid" ;;
+  esac
   xcodebuild "${args[@]}" -resultBundlePath "$out/$test.xcresult" \
     "-only-testing:CirrusRetroUITests/SystemMediaUITests/$test" test-without-building || status=1
+  case "$test" in
+    testFirstPullDown*|testReplayWithout*)
+      report=$(xcrun simctl pbpaste "$udid") || report=''
+      if [[ "$report" == "Cirrus Retro "*"engine started"*"report copied"* ]]; then
+        printf '%s\n' "$report" > "$out/evidence/$test-report.txt"
+      else
+        echo "Missing playback report for $test" >&2
+        status=1
+      fi ;;
+  esac
 done
 if (( status != 0 )); then
-  mkdir -p "$out/evidence"
   xcrun simctl spawn "$udid" log show --last 10m --style compact --info \
     --predicate 'process == "CirrusRetro" OR (process IN {"mediaremoted", "SpringBoard"} AND (category CONTAINS[c] "NowPlaying" OR subsystem CONTAINS[c] "mediaremote" OR eventMessage CONTAINS[c] "cirrusretro"))' \
     > "$out/evidence/media.log" || true

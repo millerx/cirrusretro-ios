@@ -6,13 +6,14 @@ import UIKit
 // writes here. The report stays in memory until the user copies it.
 final class PlaybackDiagnostics {
     private let lock = NSLock()
-    private let start = ProcessInfo.processInfo.systemUptime
+    private let start = ContinuousClock.now
     private var events: [String] = []
 
     func record(_ event: String) {
         lock.withLock {
             if events.count == 128 { events.removeFirst() }
-            let seconds = ProcessInfo.processInfo.systemUptime - start
+            let elapsed = start.duration(to: .now).components
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
             events.append(String(format: "+%.3fs ", seconds) + event)
         }
     }

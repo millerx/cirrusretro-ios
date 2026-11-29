@@ -91,7 +91,8 @@ final class SystemMediaUITests: XCTestCase {
             } else {
                 matches = title.waitForNonExistence(timeout: 4) && !(pause.exists && pause.isHittable)
             }
-            let label = (firstPullWhilePlaying ? "Play first" : "Stop first") + " – " + action
+            let label = (firstPullWhilePlaying ? "Play first" : "Stop first")
+                + (inspectWhileStopped ? ", visit after Stop" : ", stay in app after Stop") + " – " + action
             print("Media observation: " + label + (matches ? " matched" : " FAILED"))
             capture(label, board: board)
             if !matches { failures.append(label) }
@@ -111,6 +112,13 @@ final class SystemMediaUITests: XCTestCase {
         }
         app.buttons["Play"].tap()
         inspectSheet(after: "replay", playing: true)
+        drag(in: board, x: 0.5, from: 0.99, to: 0.18)
+        let status = app.descendants(matching: .any).matching(identifier: "playback-status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 4))
+        status.press(forDuration: 1)
+        let copy = app.buttons["Copy Playback Report"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 4))
+        copy.tap()
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: ", "))
     }
 

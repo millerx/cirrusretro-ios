@@ -470,6 +470,7 @@ private struct NowPlayingView: View {
                                     options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
                             }
                         }
+                        .accessibilityIdentifier("playback-status")
                     if let duration = playback.duration {
                         PlaybackScrubber(playback: playback, duration: duration, commit: model.seek)
                             .id(playback.playbackID)
