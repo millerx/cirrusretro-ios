@@ -27,6 +27,31 @@ int main(int argc, char **argv)
         return 0;
     }
     CHECK(!cr_music_open(data, size, &music));
+    cr_track_timing timing;
+    CHECK(!cr_music_get_timing(music, 0, &timing));
+    CHECK(cr_music_get_timing(music, 1, &timing));
+    if (!strcmp(argv[2], "spc")) {
+        CHECK(timing.kind == CR_TIMING_UNKNOWN);
+        const char *fields[] = {"00300125", "3   0125", "0x300125", "0030x125", "00300125"};
+        for (unsigned i = 0; i < 5; ++i) {
+            memcpy(data + 0xa9, fields[i], 8);
+            if (i == 4)
+                data[0x23] = 0x1b; /* ID666 absent */
+            cr_music *tagged = NULL;
+            CHECK(!cr_music_open(data, size, &tagged));
+            CHECK(!cr_music_get_timing(tagged, 0, &timing));
+            CHECK(timing.kind == (i == 0 ? CR_TIMING_FINITE : CR_TIMING_UNKNOWN));
+            if (i == 0) {
+                CHECK(timing.body_frames == 3 * CR_MUSIC_RATE);
+                CHECK(timing.fade_frames == 5513);
+            }
+            cr_music_close(tagged);
+        }
+    } else if (!strcmp(argv[2], "dac")) {
+        CHECK(timing.kind == CR_TIMING_LOOP && timing.body_frames == 0 && timing.loop_frames == 80);
+    } else {
+        CHECK(timing.kind == CR_TIMING_FINITE && timing.body_frames == CR_MUSIC_RATE);
+    }
     free(data); /* GME owns all bytes needed for subsequent starts and loops. */
     CHECK(!cr_music_get_info(music, &info));
     CHECK(info.track_count == 1 && info.default_track == 0);

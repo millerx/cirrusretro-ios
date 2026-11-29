@@ -43,6 +43,10 @@
     return self;
 }
 - (NSUInteger)freeFrames { return cr_queue_space(&_storage->queue); }
+- (NSUInteger)consumedFrames
+{
+    return atomic_load_explicit(&_storage->queue.read, memory_order_acquire);
+}
 - (void)writePCM:(const int16_t *)samples frames:(unsigned)frames
 {
     cr_queue_write(&_storage->queue, samples, frames);

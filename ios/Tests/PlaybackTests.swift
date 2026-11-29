@@ -315,7 +315,7 @@ final class PlaybackTests: XCTestCase {
             var info = try XCTUnwrap(SystemMedia.info(for: player.snapshot))
             XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Pulse pair · Track 2")
             XCTAssertEqual(info[MPMediaItemPropertyArtist] as? String, nsf.metadata.artist)
-            XCTAssertNil(info[MPMediaItemPropertyPlaybackDuration])
+            XCTAssertEqual(info[MPMediaItemPropertyPlaybackDuration] as? Double, 185)
 
             XCTAssertEqual(SystemMedia.Command.pause.run(on: player), .success)
             XCTAssertNotEqual(player.snapshot.transport(recordingID: nsf.id, track: 1, generation: nil), .playing)
@@ -406,7 +406,7 @@ final class PlaybackTests: XCTestCase {
         let probe = DispatchSource.makeTimerSource(queue: player.queue)
         probe.schedule(deadline: .now(), repeating: .milliseconds(20))
         probe.setEventHandler {
-            if Int(CR_MUSIC_MAX_TRACK_FRAMES) - player.remaining > Int(CR_QUEUE_FRAMES) {
+            if 185 * Int(CR_MUSIC_RATE) - player.remaining > Int(CR_QUEUE_FRAMES) {
                 probe.cancel()
                 refilled.fulfill()
             }
@@ -420,7 +420,7 @@ final class PlaybackTests: XCTestCase {
             try player.play()
             XCTAssertEqual(player.remaining, paused)
             try player.select(0)
-            XCTAssertEqual(player.remaining, Int(CR_MUSIC_MAX_TRACK_FRAMES - CR_QUEUE_FRAMES))
+            XCTAssertEqual(player.remaining, Int(185 * CR_MUSIC_RATE - CR_QUEUE_FRAMES))
             player.stop()
             XCTAssertEqual(player.state.transport, .stopped)
         }
@@ -454,6 +454,87 @@ final class PlaybackTests: XCTestCase {
                     XCTAssertEqual(output.freeFrames, 0)
                 }
             }
+        }
+    }
+
+    func testOfflinePolicyDrainReplacementAndQueueProgress() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let finite = try library.add(fixture(ext: "vgm"), fileName: "finite.vgm").recording
+        let fallback = try library.add(fixture(), fileName: "unknown.nsf").recording
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "loop-cue", withExtension: "vgm",
+                                                           subdirectory: "Timing"))
+        let loop = try library.add(Data(contentsOf: url), fileName: "loop.vgm").recording
+        let rate = Int(CR_MUSIC_RATE)
+        let chunk = 4096
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(chunk)))
+        let outputs = (0..<4).map { _ in CRAudioOutput() }
+        for output in outputs {
+            try output.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: UInt32(chunk))
+        }
+        var index = 0
+        let playback = Playback {
+            defer { index += 1 }
+            return outputs[index]
+        }
+        let session = LibraryPlayer(playback: playback)
+        try playback.queue.sync {
+            defer { playback.shutdown() }
+            // Consume exact source frames, refilling between slices. Leave the final
+            // worker poll to the caller to exercise commands racing a drained ring.
+            func consume(_ output: CRAudioOutput, _ count: Int) throws {
+                var left = count
+                while left > 0 {
+                    playback.tick()
+                    let frames = min(left, chunk)
+                    XCTAssertEqual(try output.engine.renderOffline(UInt32(frames), to: buffer), .success)
+                    left -= frames
+                }
+            }
+            session.enqueue(fallback, track: 1)
+            session.enqueue(finite, track: 0)
+            try session.play(finite, track: 0)
+            try consume(outputs[0], rate)
+            XCTAssertEqual(playback.state.elapsed, 1)
+            try session.play(loop, track: 0)
+            playback.tick()
+            XCTAssertEqual(session.upcoming.count, 2)
+            XCTAssertEqual(playback.state.duration, 8)
+            XCTAssertEqual(playback.state.elapsed, 0)
+            try consume(outputs[1], 4 * rate + 13)
+            let elapsed = playback.state.elapsed
+            XCTAssertEqual(elapsed, Double(4 * rate + 13) / Double(rate))
+            playback.interruptionBegan()
+            playback.tick()
+            XCTAssertEqual(playback.state.elapsed, elapsed)
+            try playback.interruptionEnded(shouldResume: true)
+            try playback.routeChanged(.oldDeviceUnavailable)
+            XCTAssertEqual(playback.state.transport, .paused)
+            XCTAssertEqual(playback.state.elapsed, elapsed)
+            try playback.play()
+            try consume(outputs[1], 4 * rate - 13)
+            XCTAssertEqual(playback.state.elapsed, 8)
+            playback.tick()
+            playback.tick()
+            XCTAssertEqual(session.recording?.id, fallback.id)
+            XCTAssertEqual(session.upcoming.count, 1)
+            XCTAssertEqual(playback.state.duration, 185)
+            XCTAssertEqual(playback.state.elapsed, 0)
+            try consume(outputs[2], 185 * rate)
+            // A source-node underrun supplies silence without advancing the track.
+            XCTAssertEqual(try outputs[2].engine.renderOffline(123, to: buffer), .success)
+            XCTAssertEqual(playback.state.elapsed, 185)
+            playback.tick()
+            XCTAssertEqual(session.recording?.id, finite.id)
+            XCTAssertTrue(session.upcoming.isEmpty)
+            try consume(outputs[3], rate)
+            playback.tick()
+            playback.tick()
+            XCTAssertEqual(playback.state.transport, .stopped)
+            XCTAssertEqual(playback.state.elapsed, 1)
+            XCTAssertEqual(index, 4)
         }
     }
 

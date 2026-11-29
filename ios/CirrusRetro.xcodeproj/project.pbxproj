@@ -6,6 +6,8 @@
 	objects = {
         FA5200000000000000000001 /* PackageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PackageTests.swift; sourceTree = "<group>"; };
         FB5200000000000000000001 = {isa = PBXBuildFile; fileRef = FA5200000000000000000001; };
+        FA5300000000000000000001 /* Timing */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Timing; sourceTree = "<group>"; };
+        FB5300000000000000000001 = {isa = PBXBuildFile; fileRef = FA5300000000000000000001; };
         FA5100000000000000000001 /* Packages */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Packages; sourceTree = "<group>"; };
         FB5100000000000000000001 = {isa = PBXBuildFile; fileRef = FA5100000000000000000001; };
 		FA5000000000000000000003 /* LibraryCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCatalog.swift; sourceTree = "<group>"; };
@@ -128,7 +130,7 @@
 		};
 		8B7A6DECC0651D269EA794C7 /* testgroup */ = {
 			isa = PBXGroup;
-			children = (FA5200000000000000000001, F5A84DD2D96DFDC4BAA8A06F, FA5100000000000000000001);
+			children = (FA5300000000000000000001, FA5200000000000000000001, F5A84DD2D96DFDC4BAA8A06F, FA5100000000000000000001);
 			path = Tests;
 			sourceTree = "<group>";
 		};
@@ -230,7 +232,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "App/Bridge.h";
 				OTHER_LDFLAGS = ("$(inherited)", "-lCirrusNSF", "-lc++", "-lz");
 				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Generated/$(PLATFORM_NAME)");
-				MARKETING_VERSION = 0.5.1;
+				MARKETING_VERSION = 0.5.2;
 				INFOPLIST_FILE = App/Info.plist;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -247,7 +249,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "App/Bridge.h";
 				OTHER_LDFLAGS = ("$(inherited)", "-lCirrusNSF", "-lc++", "-lz");
 				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Generated/$(PLATFORM_NAME)");
-				MARKETING_VERSION = 0.5.1;
+				MARKETING_VERSION = 0.5.2;
 				INFOPLIST_FILE = App/Info.plist;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -376,7 +378,7 @@
 		8C359BCB8371E2D8E8134722 /* CirrusRetroTestsRes */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (FB5100000000000000000001, C0B9D7714849C8CEC4082A6D, BAA3B0000000000000000001, BAA3B0000000000000000000, 621399DE14947F5D8F83B51E);
+			files = (FB5300000000000000000001, FB5100000000000000000001, C0B9D7714849C8CEC4082A6D, BAA3B0000000000000000001, BAA3B0000000000000000000, 621399DE14947F5D8F83B51E);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		9259F256A53C4A96BAF33159 /* CirrusRetroTests */ = {

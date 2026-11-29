@@ -8,6 +8,7 @@
 struct cr_nsf {
     Music_Emu *emu;
     cr_music_info info;
+    cr_track_timing timing;
     int playing;
     unsigned frames_left;
 };
@@ -48,6 +49,23 @@ static const char *validate_nsf(const uint8_t *b, size_t size, size_t *engine_si
     return NULL;
 }
 
+/* ID666 text uses three ASCII seconds and five ASCII fade milliseconds.
+   Accept full-width decimal fields or trailing NUL/space padding. Ambiguous
+   one-byte values can also be binary ID666, so leave those durations unknown. */
+static int decimal_field(const uint8_t *field, unsigned size, unsigned *value)
+{
+    unsigned i = 0;
+    *value = 0;
+    while (i < size && field[i] >= '0' && field[i] <= '9') {
+        *value = *value * 10 + (field[i++] - '0');
+    }
+    if (i == 1 && *value != 0)
+        return 0;
+    while (i < size && (!field[i] || field[i] == ' '))
+        ++i;
+    return i == size;
+}
+
 const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
 {
     if (!out)
@@ -57,6 +75,7 @@ const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
         return "music file size outside supported range";
 
     cr_music_info info = {.frame_limit = CR_MUSIC_MAX_TRACK_FRAMES};
+    cr_track_timing timing = {0};
     size_t engine_size = size;
     if (memcmp(bytes, "NESM", 4) == 0) {
         const char *error = validate_nsf(bytes, size, &engine_size);
@@ -79,6 +98,13 @@ const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
         info.format = CR_FORMAT_SPC;
         info.track_count = 1;
         if (bytes[0x23] == 0x1a) {
+            unsigned seconds, fade_ms;
+            if (decimal_field(bytes + 0xa9, 3, &seconds) && seconds > 0 &&
+                decimal_field(bytes + 0xac, 5, &fade_ms)) {
+                timing.kind = CR_TIMING_FINITE;
+                timing.body_frames = (uint64_t)seconds * CR_MUSIC_RATE;
+                timing.fade_frames = ((uint64_t)fade_ms * CR_MUSIC_RATE + 500) / 1000;
+            }
             memcpy(info.title, bytes + 0x2e, 32);
             // Text ID666 uses a five-byte fade field; binary uses four.
             size_t artist = bytes[0xb0] < ' ' ||
@@ -86,7 +112,7 @@ const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
             memcpy(info.artist, bytes + artist, 32);
         }
     } else if (memcmp(bytes, "Vgm ", 4) == 0) {
-        const char *error = cr_validate_vgm(bytes, size, &info);
+        const char *error = cr_validate_vgm(bytes, size, &info, &timing);
         if (error)
             return error;
         info.format = CR_FORMAT_VGM;
@@ -115,6 +141,7 @@ const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
         gme_free_info(tag);
     }
     music->info = info;
+    music->timing = timing;
     *out = music;
     return NULL;
 }
@@ -124,6 +151,15 @@ const char *cr_music_get_info(const cr_music *music, cr_music_info *out)
     if (!music || !out)
         return "missing handle or metadata buffer";
     *out = music->info;
+    return NULL;
+}
+
+const char *cr_music_get_timing(const cr_music *music, unsigned track, cr_track_timing *out)
+{
+    if (!music || !out || track >= music->info.track_count)
+        return "invalid track timing request";
+    /* VGM and SPC have one track. Every supported NSF v1 subsong lacks timing. */
+    *out = music->timing;
     return NULL;
 }
 

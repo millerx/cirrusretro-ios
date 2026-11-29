@@ -39,7 +39,7 @@ FetchContent_Declare(game_music_emu
 FetchContent_MakeAvailable(game_music_emu)
 include(cmake/gme-patches.cmake)
 
-add_library(cirrus_nsf STATIC src/music.c src/vgm.c)
+add_library(cirrus_nsf STATIC src/music.c src/vgm.c src/playback_policy.c)
 target_include_directories(cirrus_nsf PUBLIC include)
 target_link_libraries(cirrus_nsf PRIVATE gme::gme)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -53,6 +53,9 @@ if(BUILD_TESTING)
   add_test(NAME format-fixtures COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/format_fixtures.py ${CMAKE_CURRENT_BINARY_DIR})
   set_tests_properties(format-fixtures PROPERTIES FIXTURES_SETUP music_files)
+  add_executable(test-policy tests/playback_policy.c)
+  target_link_libraries(test-policy PRIVATE cirrus_nsf)
+  add_test(NAME playback-policy COMMAND test-policy)
   add_executable(test-formats tests/formats.c)
   target_link_libraries(test-formats PRIVATE cirrus_nsf)
   add_test(NAME invalid-formats COMMAND Python3::Interpreter
