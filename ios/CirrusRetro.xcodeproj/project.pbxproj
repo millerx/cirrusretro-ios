@@ -4,6 +4,31 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+        055000000000000000000001 /* SystemMediaUITests.swift */ = {
+            isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITests/SystemMediaUITests.swift; sourceTree = "<group>";
+        };
+        055000000000000000000002 = {isa = PBXBuildFile; fileRef = 055000000000000000000001; };
+        055000000000000000000003 = {
+            isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = CirrusRetroUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        055000000000000000000004 = {isa = PBXSourcesBuildPhase; files = (055000000000000000000002); };
+        055000000000000000000005 = {
+            isa = XCBuildConfiguration; name = Debug;
+            buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = org.cirrusretro.player.uitests; TEST_TARGET_NAME = CirrusRetro; };
+        };
+        055000000000000000000006 = {
+            isa = XCBuildConfiguration; name = Release;
+            buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = org.cirrusretro.player.uitests; TEST_TARGET_NAME = CirrusRetro; };
+        };
+        055000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (055000000000000000000005, 055000000000000000000006); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        055000000000000000000008 = {
+            isa = PBXNativeTarget; name = CirrusRetroUITests; productName = CirrusRetroUITests;
+            productType = "com.apple.product-type.bundle.ui-testing"; productReference = 055000000000000000000003;
+            buildConfigurationList = 055000000000000000000007; buildPhases = (055000000000000000000004);
+            dependencies = (055000000000000000000009);
+        };
+        055000000000000000000009 = {isa = PBXTargetDependency; target = CFABE60C682A64C2A07855DA; targetProxy = D799BAE6088A90139B415FCC; };
+
         FA5500000000000000000001 /* NativeNowPlaying.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeNowPlaying.swift; sourceTree = "<group>"; };
         FB5500000000000000000001 = {isa = PBXBuildFile; fileRef = FA5500000000000000000001; };
         FA5200000000000000000001 /* PackageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PackageTests.swift; sourceTree = "<group>"; };
@@ -172,12 +197,12 @@
 		};
 		FE0A091FDBFB3E9C31B7A1BD /* Products */ = {
 			isa = PBXGroup;
-			children = (F9C484F96B5320CA3C10171A, 64CD7237D2962F9AE60ADE69);
+			children = (F9C484F96B5320CA3C10171A, 64CD7237D2962F9AE60ADE69, 055000000000000000000003);
 			sourceTree = "<group>";
 		};
 		DC76E9F0C0006E8F919E0C51 /* root */ = {
 			isa = PBXGroup;
-			children = (3A2A88DEEFF3D1D23E496597, 8B7A6DECC0651D269EA794C7, 67BD5810EC8162548419905B, FE0A091FDBFB3E9C31B7A1BD);
+			children = (055000000000000000000001, 3A2A88DEEFF3D1D23E496597, 8B7A6DECC0651D269EA794C7, 67BD5810EC8162548419905B, FE0A091FDBFB3E9C31B7A1BD);
 			sourceTree = "<group>";
 		};
 		89E1FD6268CC0F221A2BE178 /* projectDebug */ = {
@@ -401,6 +426,7 @@
 			attributes = {
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+                    055000000000000000000008 = {TestTargetID = CFABE60C682A64C2A07855DA; };
 					9259F256A53C4A96BAF33159 = {
 						TestTargetID = CFABE60C682A64C2A07855DA;
 					};
@@ -415,7 +441,7 @@
 			productRefGroup = FE0A091FDBFB3E9C31B7A1BD;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (CFABE60C682A64C2A07855DA, 9259F256A53C4A96BAF33159);
+			targets = (CFABE60C682A64C2A07855DA, 9259F256A53C4A96BAF33159, 055000000000000000000008);
 		};
 	};
 	rootObject = 98F54143AB4E86B28C3AFEE0;
