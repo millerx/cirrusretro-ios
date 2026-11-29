@@ -21,11 +21,13 @@ jobs:
       - name: Export system-screen evidence
         if: always() && !cancelled()
         run: |
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/media-ui/SystemMedia.xcresult" --output-path "$RUNNER_TEMP/media-evidence"
+          if [[ -d "$RUNNER_TEMP/media-ui/SystemMedia.xcresult" ]]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/media-ui/SystemMedia.xcresult" --output-path "$RUNNER_TEMP/media-ui/evidence"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && !cancelled()
         with:
           name: system-media-screen
-          path: ${{ runner.temp }}/media-evidence
+          path: ${{ runner.temp }}/media-ui/evidence
           retention-days: 14
           if-no-files-found: warn

@@ -10,7 +10,7 @@ final class SystemMediaUITests: XCTestCase {
         let imports = app.buttons["Individual Imports"]
         XCTAssertTrue(imports.waitForExistence(timeout: 10), app.debugDescription)
         imports.tap()
-        let pair = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Pulse pair")).firstMatch
+        let pair = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Pulse pair")).firstMatch
         XCTAssertTrue(pair.waitForExistence(timeout: 5), app.debugDescription)
         pair.tap()
         app.buttons["Play Track 1"].tap()
