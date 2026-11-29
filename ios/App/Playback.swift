@@ -322,21 +322,24 @@ final class Playback {
         seekWorkScheduled = false
         guard let target = seekTarget, let output else { return }
         do {
-            // Yield frequently to remote commands, interruptions and new targets.
-            let deadline = DispatchTime.now() + .milliseconds(4)
-            var position: UInt32 = 0
-            repeat {
-                try check(cr_music_seek_step(handle, target, &position))
-                if position == target {
-                    remaining = Int(plan.total_frames - target)
-                    try produce(into: output)
-                    seekTarget = nil
-                    publishedSecond = Int(state.elapsed)
-                    progress?(state)
+            // At the endpoint there is no subsequent PCM to reconstruct.
+            // A later rewind can start from the decoder's actual position.
+            if target < plan.total_frames {
+                let deadline = DispatchTime.now() + .milliseconds(4)
+                var position: UInt32 = 0
+                repeat {
+                    try check(cr_music_seek_step(handle, target, &position))
+                } while position != target && DispatchTime.now() < deadline
+                guard position == target else {
+                    scheduleSeekWork()
                     return
                 }
-            } while DispatchTime.now() < deadline
-            scheduleSeekWork()
+            }
+            remaining = Int(plan.total_frames - target)
+            try produce(into: output)
+            seekTarget = nil
+            publishedSecond = Int(state.elapsed)
+            progress?(state)
         } catch {
             stop()
             transportState.error = error.localizedDescription

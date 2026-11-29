@@ -485,11 +485,14 @@ final class PlaybackTests: XCTestCase {
         let info = MPNowPlayingInfoCenter.default()
         let commands = MPRemoteCommandCenter.shared()
         player.playback.queue.sync {
+            var retiredID = player.playback.state.playbackID
             for _ in 0..<3 {
                 XCTAssertTrue(player.perform { try $0.play(pair, track: 1) })
                 XCTAssertEqual(info.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "Pulse pair · Track 2")
                 XCTAssertTrue(commands.playCommand.isEnabled)
                 XCTAssertTrue(commands.changePlaybackPositionCommand.isEnabled)
+                XCTAssertEqual(SystemMedia.changePosition(185, playbackID: retiredID, on: player), .noActionableNowPlayingItem)
+                retiredID = player.playback.state.playbackID
                 XCTAssertTrue(player.perform { $0.playback.stop() })
                 XCTAssertNil(info.nowPlayingInfo)
                 XCTAssertFalse(commands.changePlaybackPositionCommand.isEnabled)
@@ -504,12 +507,17 @@ final class PlaybackTests: XCTestCase {
             XCTAssertEqual(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
             XCTAssertTrue(player.perform { try $0.playback.interruptionEnded(shouldResume: true) })
             XCTAssertEqual(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1)
+            let replacedID = player.playback.state.playbackID
             XCTAssertTrue(player.perform { try $0.play(short, track: 0) })
+            XCTAssertEqual(SystemMedia.changePosition(185, playbackID: replacedID, on: player), .noActionableNowPlayingItem)
+            let shortID = player.playback.state.playbackID
             player.enqueue(pair, track: 0)
             player.publish = { snapshot in
                 guard snapshot.recording?.id == pair.id else { return }
                 XCTAssertEqual(info.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "Pulse pair · Track 1")
                 XCTAssertTrue(commands.changePlaybackPositionCommand.isEnabled)
+                XCTAssertEqual(SystemMedia.changePosition(1, playbackID: shortID, on: player), .noActionableNowPlayingItem)
+                player.publish = nil
                 advanced.fulfill()
             }
         }
@@ -517,6 +525,89 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue((Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("audio") == true)
         wait(for: [advanced], timeout: 6)
         withExtendedLifetime(media) {}
+    }
+
+    func testPausedSeekToLongEndpointCompletesInOneWorkerTurnAndCanRewind() throws {
+        let playback = Playback()
+        defer { playback.queue.sync { playback.shutdown() } }
+        let rewind = expectation(description: "rewind from skipped endpoint")
+        try playback.queue.sync {
+            try playback.load(fixture(ext: "spc"))
+            try playback.play()
+            playback.pause()
+            try playback.seek(to: 185)
+            playback.queue.async {
+                // The first seek continuation has run. No replay of 185 seconds is needed.
+                XCTAssertFalse(playback.state.seeking)
+                XCTAssertEqual(playback.remaining, 0)
+                XCTAssertEqual(playback.state.elapsed, 185)
+                XCTAssertEqual(playback.state.transport, .paused)
+                playback.progress = { state in
+                    XCTAssertEqual(state.elapsed, 0.5)
+                    XCTAssertEqual(state.transport, .paused)
+                    rewind.fulfill()
+                }
+                do { try playback.seek(to: 0.5) } catch { XCTFail(error.localizedDescription) }
+            }
+        }
+        wait(for: [rewind], timeout: 5)
+    }
+
+    func testSupersedeAnInFlightSPCSeekAndRenderTheExpectedFade() throws {
+        let data = try fixture(ext: "spc")
+        let target = 182 * Int(CR_MUSIC_RATE)
+        let plan = cr_playback_plan(total_frames: UInt32(185 * CR_MUSIC_RATE), fade_frames: UInt32(5 * CR_MUSIC_RATE))
+        var reference: OpaquePointer?
+        defer { cr_music_close(reference) }
+        XCTAssertNil(data.withUnsafeBytes {
+            cr_music_open($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &reference)
+        })
+        XCTAssertNil(cr_music_select(reference, 0))
+        var samples = [Int16](repeating: 0, count: 8192)
+        var position = 0
+        while position < target {
+            let n = min(4096, target - position)
+            XCTAssertNil(cr_music_render(reference, &samples, n))
+            position += n
+        }
+        XCTAssertNil(cr_music_render(reference, &samples, 512))
+        cr_apply_playback_fade(plan, UInt32(target), &samples, 512)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        var outputs = [CRAudioOutput]()
+        let playback = Playback {
+            let audio = CRAudioOutput()
+            do { try audio.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512) }
+            catch { XCTFail(error.localizedDescription) }
+            outputs.append(audio)
+            return audio
+        }
+        defer { playback.queue.sync { playback.shutdown() } }
+        let landed = expectation(description: "latest SPC destination")
+        try playback.queue.sync {
+            try playback.load(data)
+            try playback.play()
+            try playback.seek(to: 184.5)
+            playback.queue.async {
+                XCTAssertTrue(playback.state.seeking)
+                playback.progress = { state in
+                    XCTAssertEqual(state.elapsed, 182)
+                    landed.fulfill()
+                }
+                do { try playback.seek(to: 182) } catch { XCTFail(error.localizedDescription) }
+            }
+        }
+        wait(for: [landed], timeout: 10)
+        try playback.queue.sync {
+            XCTAssertEqual(outputs.count, 2)
+            let audio = try XCTUnwrap(outputs.last)
+            XCTAssertEqual(try audio.engine.renderOffline(512, to: buffer), .success)
+            let planes = try XCTUnwrap(buffer.floatChannelData)
+            for channel in 0..<2 {
+                let error = (0..<512).map { abs(planes[channel][$0] - Float(samples[2 * $0 + channel]) / 32768) }
+                XCTAssertLessThanOrEqual(error.max() ?? 1, 1 / 32768)
+            }
+        }
     }
 
     func testPlayingAndPausedSeekForEveryProfile() throws {
@@ -573,7 +664,7 @@ final class PlaybackTests: XCTestCase {
                     for offset in 0..<40 {
                         try playback.seek(to: offset.isMultiple(of: 2) ? duration : 0)
                     }
-                    XCTAssertEqual(SystemMedia.changePosition(time, on: player), .success)
+                    XCTAssertEqual(SystemMedia.changePosition(time, playbackID: playback.state.playbackID, on: player), .success)
                     XCTAssertEqual(SystemMedia.info(for: player.snapshot)?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
                 }
                 wait(for: [ready], timeout: 10)

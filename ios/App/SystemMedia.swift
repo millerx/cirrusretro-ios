@@ -39,6 +39,7 @@ final class SystemMedia {
     }
 
     private var targets: [(MPRemoteCommand, Any)] = []
+    private var positionTarget: (id: UUID, token: Any)?
     private var observers: [NSObjectProtocol] = []
 
     private func installCommands(on player: LibraryPlayer) {
@@ -59,20 +60,30 @@ final class SystemMedia {
             }
             targets.append((remote, token))
         }
-        let position = center.changePlaybackPositionCommand
-        position.isEnabled = false
-        let token = position.addTarget { [weak player] event in
-            guard let player, let event = event as? MPChangePlaybackPositionCommandEvent,
-                  event.positionTime.isFinite else { return .commandFailed }
-            return player.playback.queue.sync { Self.changePosition(event.positionTime, on: player) }
-        }
-        targets.append((position, token))
         center.skipForwardCommand.isEnabled = false
         center.skipBackwardCommand.isEnabled = false
     }
 
-    static func changePosition(_ time: TimeInterval, on player: LibraryPlayer) -> MPRemoteCommandHandlerStatus {
-        guard player.playback.state.transport != .stopped else { return .noActionableNowPlayingItem }
+    // Bind the callback to the item that advertised scrubbing. A previously
+    // dispatched event can still execute after its target has been removed.
+    private func registerPosition(for id: UUID, on player: LibraryPlayer) {
+        if positionTarget?.id == id { return }
+        let command = MPRemoteCommandCenter.shared().changePlaybackPositionCommand
+        if let positionTarget { command.removeTarget(positionTarget.token) }
+        let token = command.addTarget { [weak player] event in
+            guard let player, let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            return player.playback.queue.sync {
+                Self.changePosition(event.positionTime, playbackID: id, on: player)
+            }
+        }
+        positionTarget = (id, token)
+        command.isEnabled = true
+    }
+
+    static func changePosition(_ time: TimeInterval, playbackID: UUID,
+                               on player: LibraryPlayer) -> MPRemoteCommandHandlerStatus {
+        let state = player.playback.state
+        guard state.transport != .stopped, state.playbackID == playbackID else { return .noActionableNowPlayingItem }
         guard time.isFinite else { return .commandFailed }
         return player.perform { try $0.playback.seek(to: time) } ? .success : .commandFailed
     }
@@ -85,6 +96,12 @@ final class SystemMedia {
             remote.isEnabled = false
         }
         targets.removeAll()
+        if let positionTarget {
+            let command = MPRemoteCommandCenter.shared().changePlaybackPositionCommand
+            command.removeTarget(positionTarget.token)
+            command.isEnabled = false
+            self.positionTarget = nil
+        }
     }
 
     func connect(to player: LibraryPlayer) {
@@ -92,7 +109,15 @@ final class SystemMedia {
             if let player { self?.installCommands(on: player) }
         }
         player.playback.beforeDeactivation = { [weak self] in self?.endPresentation() }
-        player.presentMedia = { [weak self] in self?.update($0) }
+        player.presentMedia = { [weak self, weak player] snapshot in
+            if snapshot.playback.transport != .stopped, let player {
+                self?.registerPosition(for: snapshot.playback.playbackID, on: player)
+            }
+            self?.update(snapshot)
+        }
+        player.presentProgress = { state, recording in
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = Self.info(for: state, recording: recording)
+        }
         let notifications = NotificationCenter.default
         let audioSession = AVAudioSession.sharedInstance()
         observers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification,
@@ -136,8 +161,11 @@ final class SystemMedia {
     }
 
     static func info(for snapshot: PlayerSnapshot) -> [String: Any]? {
-        let state = snapshot.playback
-        guard let recording = snapshot.recording, state.transport != .stopped else { return nil }
+        info(for: snapshot.playback, recording: snapshot.recording)
+    }
+
+    private static func info(for state: PlaybackState, recording: Recording?) -> [String: Any]? {
+        guard let recording, state.transport != .stopped else { return nil }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: recording.title,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: state.elapsed,

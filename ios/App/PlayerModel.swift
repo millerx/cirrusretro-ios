@@ -51,6 +51,7 @@ final class LibraryPlayer {
 
     var publish: ((PlayerSnapshot) -> Void)?
     var presentMedia: ((PlayerSnapshot) -> Void)?
+    var presentProgress: ((PlaybackState, Recording?) -> Void)?
     var progress: ((PlaybackState) -> Void)?
 
     init(playback: Playback = Playback(), preferences: ListeningPreferences? = nil,
@@ -62,7 +63,7 @@ final class LibraryPlayer {
         repeatMode = preferences?.repeatMode ?? .off
         playback.progress = { [weak self] state in
             guard let self else { return }
-            self.presentMedia?(self.snapshot)
+            self.presentProgress?(state, self.recording)
             self.progress?(state)
         }
         playback.notify = { [weak self] state in
