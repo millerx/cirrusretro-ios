@@ -25,6 +25,10 @@ test "$(plutil -extract CFBundleVersion raw "$plist")" = "$build_number"
 test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$plist")" = AppIcon
 test -s "$app/Assets.car"
 test "$(plutil -extract UIBackgroundModes.0 raw "$plist")" = audio
+if [[ "$(plutil -extract ITSAppUsesNonExemptEncryption raw -expect bool "$plist")" != false ]]; then
+  echo "Archived app must declare ITSAppUsesNonExemptEncryption as Boolean false" >&2
+  exit 1
+fi
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
 archive_sdk=$(plutil -extract DTSDKName raw "$plist")
 minimum_os=$(plutil -extract MinimumOSVersion raw "$plist")

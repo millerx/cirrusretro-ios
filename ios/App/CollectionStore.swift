@@ -61,7 +61,7 @@ struct CollectionStore {
         }
     }
 
-    func install(_ bytes: Data) throws -> Bool {
+    func install(_ bytes: Data, didCommit: (String) -> Void = { _ in }) throws -> Bool {
         let archive = try StoredArchive(bytes)
         guard let json = archive["manifest.json"] else { throw PlayerFailure("Package is missing manifest.json") }
         let manifest = try PackManifest.decode(json)
@@ -103,6 +103,7 @@ struct CollectionStore {
         }
         try JSONEncoder().encode(state).write(to: pointer(dir), options: .atomic)
         committed = true
+        didCommit(state.id)
         clean(dir, keeping: state.generation)
         return true
     }
@@ -116,12 +117,12 @@ struct CollectionStore {
     }
 
     func recording(_ track: PackManifest.Track, in collection: InstalledCollection,
-                   inventory: [String: PackManifest.File]) -> Recording? {
+                   inventory: [String: PackManifest.File], album: String? = nil) -> Recording? {
         guard let entry = inventory[track.file], let info = collection.metadata[track.file] else { return nil }
         let url = folder(collection.id).appendingPathComponent(collection.generation.uuidString)
             .appendingPathComponent(entry.sha256)
         return Recording(id: collection.recordingID(for: track), fileName: track.file, metadata: info,
                          url: url, available: true, packageHash: entry.sha256, packageTitle: track.title,
-                         collectionID: collection.id, generation: collection.generation)
+                         collectionID: collection.id, generation: collection.generation, packageAlbum: album)
     }
 }

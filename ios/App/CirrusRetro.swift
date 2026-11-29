@@ -14,12 +14,7 @@ struct PlayerView: View {
     @ObservedObject var model: PlayerModel
     @State private var choosing = false
     @State private var query = ""
-    @State private var pendingRemoval: Recording?
     @State private var tab = 0
-
-    private var visibleRecordings: [Recording] {
-        model.recordings.filter { $0.matches(query.trimmingCharacters(in: .whitespacesAndNewlines)) }
-    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -27,39 +22,14 @@ struct PlayerView: View {
                 List {
                     if model.importing { ProgressView("Importing…") }
                     if let message = model.libraryMessage { Text(message) }
-                    if !model.collections.isEmpty {
-                        Section("Collections") {
-                            ForEach(model.collections) { collection in
-                                NavigationLink {
-                                    CollectionView(model: model, id: collection.id) { tab = 1 }
-                                } label: {
-                                    Text(verbatim: "\(collection.id) · r\(collection.manifest.revision)")
-                                }
-                            }
-                        }
+                    if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        librarySections
+                    } else {
+                        searchResults
                     }
-                    if model.recordings.isEmpty && model.collections.isEmpty && !model.busy {
-                        Text("Import a cirruspack, NSF, SPC or VGM file to start your library.")
-                            .foregroundStyle(.secondary)
-                    } else if visibleRecordings.isEmpty && !query.isEmpty {
-                        Text("No matching recordings").foregroundStyle(.secondary)
-                    }
-                    ForEach(visibleRecordings) { item in
-                        NavigationLink {
-                            RecordingView(model: model, id: item.id) { tab = 1 }
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(item.title)
-                                Text(subtitle(item))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .swipeActions(allowsFullSwipe: false) {
-                            Button("Remove", role: .destructive) { pendingRemoval = item }
-                                .disabled(model.busy)
-                        }
-                    }
+                }
+                .navigationDestination(for: LibraryRoute.self) { route in
+                    LibraryDestination(model: model, route: route) { tab = 1 }
                 }
                 .navigationTitle("Library")
                 .searchable(text: $query, prompt: "Search music")
@@ -79,14 +49,6 @@ struct PlayerView: View {
                         }
                     }
                 }
-                .confirmationDialog("Remove from Library?", isPresented: Binding(
-                    get: { pendingRemoval != nil },
-                    set: { if !$0 { pendingRemoval = nil } }
-                ), presenting: pendingRemoval) { item in
-                    Button("Remove", role: .destructive) { model.remove(item) }
-                } message: { item in
-                    Text(item.title)
-                }
             }
             .tabItem { Label("Library", systemImage: "music.note.list") }
             .tag(0)
@@ -98,57 +60,243 @@ struct PlayerView: View {
         }
     }
 
-    private func subtitle(_ item: Recording) -> String {
-        if !item.available { return "File missing" }
-        return [item.metadata.artist, item.metadata.format.rawValue]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
+    @ViewBuilder
+    private var librarySections: some View {
+        if !model.catalog.collections.isEmpty {
+            Section("Collections") {
+                ForEach(model.catalog.collections) { collection in
+                    NavigationLink(value: LibraryRoute.collection(collection.id)) {
+                        LibraryTitle(title: collection.id, subtitle: "Revision \(collection.manifest.revision)")
+                    }
+                }
+            }
+        }
+        if !model.recordings.isEmpty {
+            NavigationLink("Individual Imports", value: LibraryRoute.imports)
+        }
+        if model.recordings.isEmpty && model.catalog.collections.isEmpty && !model.busy {
+            Text("Import a cirruspack, NSF, SPC or VGM file to start your library.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var searchResults: some View {
+        let results = model.catalog.search(query)
+        if results.isEmpty {
+            Text("No matching music").foregroundStyle(.secondary)
+        }
+        ForEach(results) { result in
+            LibrarySearchRow(model: model, result: result) { tab = 1 }
+        }
+    }
+}
+
+private struct LibrarySearchRow: View {
+    @ObservedObject var model: PlayerModel
+    let result: LibrarySearchResult
+    let showPlayback: () -> Void
+
+    var body: some View {
+        switch result.id {
+        case .route(let route):
+            NavigationLink(value: route) {
+                LibraryTitle(title: result.title, subtitle: result.context)
+            }
+        case .track(let id, let track):
+            if let package = model.catalog.packages[id], let item = package.tracks[track] {
+                PackageTrackRow(model: model, collection: package.collection, track: item.manifest,
+                                subtitle: result.context, showPlayback: showPlayback)
+            }
+        }
+    }
+}
+
+private struct LibraryDestination: View {
+    @ObservedObject var model: PlayerModel
+    let route: LibraryRoute
+    let showPlayback: () -> Void
+    @State private var pendingRemoval: Recording?
+
+    var body: some View {
+        switch route {
+        case .collection(let id):
+            if let collection = model.catalog.packages[id]?.collection {
+                CollectionView(model: model, collection: collection)
+            } else {
+                ContentUnavailableView("Collection unavailable", systemImage: "music.note.list")
+            }
+        case .game(let id, let gameID):
+            if let game = model.catalog.packages[id]?.games[gameID] {
+                List(game.soundtracks) { soundtrack in
+                    NavigationLink(value: LibraryRoute.soundtrack(collection: id, id: soundtrack.id)) {
+                        Text(verbatim: soundtrack.title)
+                    }
+                }
+                .navigationTitle(game.title)
+            } else {
+                ContentUnavailableView("Game unavailable", systemImage: "music.note.list")
+            }
+        case .soundtrack(let id, let soundtrackID):
+            if let package = model.catalog.packages[id], let soundtrack = package.soundtracks[soundtrackID] {
+                List {
+                    Section {
+                        ForEach(soundtrack.manifest.tracks) { track in
+                            PackageTrackRow(model: model, collection: package.collection, track: track,
+                                            showPlayback: showPlayback)
+                        }
+                    } header: {
+                        Text(verbatim: soundtrack.gameTitle)
+                    }
+                }
+                .navigationTitle(soundtrack.manifest.title)
+            } else {
+                ContentUnavailableView("Soundtrack unavailable", systemImage: "music.note.list")
+            }
+        case .imports:
+            individualImports
+        case .recording(let id):
+            RecordingView(model: model, id: id, showPlayback: showPlayback)
+        }
+    }
+
+    private var individualImports: some View {
+        List(model.recordings) { item in
+            NavigationLink(value: LibraryRoute.recording(item.id)) {
+                LibraryTitle(title: item.title, subtitle: item.available
+                             ? [item.metadata.artist, item.metadata.format.rawValue]
+                                .filter { !$0.isEmpty }.joined(separator: " · ")
+                             : "File missing")
+            }
+            .swipeActions(allowsFullSwipe: false) {
+                Button("Remove", role: .destructive) { pendingRemoval = item }
+                    .disabled(model.busy)
+            }
+        }
+        .navigationTitle("Individual Imports")
+        .confirmationDialog("Remove from Library?", isPresented: Binding(
+            get: { pendingRemoval != nil },
+            set: { if !$0 { pendingRemoval = nil } }
+        ), presenting: pendingRemoval) { item in
+            Button("Remove", role: .destructive) { model.remove(item) }
+        } message: { item in
+            Text(item.title)
+        }
+    }
+
+}
+
+private struct PackageTrackRow: View {
+    @ObservedObject var model: PlayerModel
+    let collection: InstalledCollection
+    let track: PackManifest.Track
+    var subtitle: String? = nil
+    let showPlayback: () -> Void
+
+    var body: some View {
+        TrackRow(title: track.title, subtitle: subtitle,
+                 transport: model.player.transport(recordingID: collection.recordingID(for: track),
+                                                   track: track.playerIndex, generation: collection.generation)) {
+            model.selectPackageTrack(collection: collection.id, track: track.id, enqueue: false)
+            showPlayback()
+        } enqueue: {
+            model.selectPackageTrack(collection: collection.id, track: track.id, enqueue: true)
+        }
+        .disabled(model.busy)
+    }
+}
+
+private struct LibraryTitle: View {
+    let title: String
+    let subtitle: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(verbatim: title)
+            if let subtitle {
+                Text(verbatim: subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
 private struct CollectionView: View {
     @ObservedObject var model: PlayerModel
-    let id: String
-    let showPlayback: () -> Void
+    let collection: InstalledCollection
     @State private var confirmingRemoval = false
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        if let collection = model.collections.first(where: { $0.id == id }) {
-            let inventory = Dictionary(uniqueKeysWithValues: collection.manifest.files.map { ($0.path, $0) })
-            List {
+        List {
+            LabeledContent("Revision", value: String(collection.manifest.revision))
+            Section("Games") {
                 ForEach(collection.manifest.games) { game in
-                    Section {
-                        ForEach(game.soundtracks) { soundtrack in
-                            DisclosureGroup {
-                                ForEach(soundtrack.tracks) { track in
-                                    let isPlaying = model.player.recording?.generation == collection.generation
-                                        && model.player.isPlaying(recordingID: collection.recordingID(for: track),
-                                                                  track: track.playerIndex)
-                                    Button {
-                                        model.play(track, in: collection, inventory: inventory)
-                                        showPlayback()
-                                    } label: {
-                                        Label(track.title, systemImage: isPlaying ? "speaker.wave.2" : "play")
-                                    }
-                                    .accessibilityLabel(isPlaying ? "Show playback for \(track.title)" : "Play \(track.title)")
-                                    .accessibilityValue(isPlaying ? "Playing" : "")
-                                    .disabled(model.busy)
-                                }
-                            } label: { Text(verbatim: soundtrack.title) }
-                        }
-                    } header: { Text(verbatim: "\(game.title) · \(game.release_region)") }
-                }
-                Button("Remove Collection", role: .destructive) { confirmingRemoval = true }
-                    .disabled(model.busy)
-            }
-            .navigationTitle(collection.id)
-            .confirmationDialog("Remove this collection and its offline music?", isPresented: $confirmingRemoval) {
-                Button("Remove Collection", role: .destructive) {
-                    model.remove(collection)
-                    dismiss()
+                    NavigationLink(value: LibraryRoute.game(collection: collection.id, id: game.id)) {
+                        LibraryTitle(title: game.title, subtitle: game.release_region)
+                    }
                 }
             }
-        } else { Text("Collection unavailable") }
+            Button("Remove Collection", role: .destructive) { confirmingRemoval = true }
+                .disabled(model.busy)
+            if let message = model.libraryMessage { Text(message) }
+        }
+        .navigationTitle(collection.id)
+        .confirmationDialog("Remove this collection and its offline music?", isPresented: $confirmingRemoval) {
+            Button("Remove Collection", role: .destructive) { model.remove(collection) }
+        }
+    }
+}
+
+private struct TrackRow: View {
+    let title: String
+    var subtitle: String? = nil
+    let transport: PlaybackState.Transport?
+    let play: () -> Void
+    let enqueue: () -> Void
+
+    private var symbol: String {
+        switch transport {
+        case .playing: "speaker.wave.2"
+        case .paused: "pause.circle"
+        case .stopped: "checkmark.circle"
+        case nil: "play"
+        }
+    }
+
+    private var playLabel: String {
+        switch transport {
+        case .playing: "Show playback for \(title)"
+        case .paused: "Resume \(title)"
+        default: "Play \(title)"
+        }
+    }
+
+    var body: some View {
+        HStack {
+            Button(action: play) {
+                Label {
+                    LibraryTitle(title: title, subtitle: subtitle)
+                } icon: {
+                    Image(systemName: symbol)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(playLabel)
+            .accessibilityHint(subtitle ?? "")
+            .accessibilityValue(transport?.rawValue ?? "")
+
+            Button(action: enqueue) {
+                Image(systemName: "text.badge.plus")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Add \(title) to queue")
+            .accessibilityHint(subtitle ?? "")
+        }
     }
 }
 
@@ -171,28 +319,13 @@ private struct RecordingView: View {
                 if item.available {
                     Section("Tracks") {
                         ForEach(0..<metadata.trackCount, id: \.self) { track in
-                            let isPlaying = model.player.isPlaying(recordingID: item.id, track: track)
-                            HStack {
-                                Button {
-                                    model.play(item, track: track)
-                                    showPlayback()
-                                } label: {
-                                    Label("Track \(track + 1)", systemImage: isPlaying ? "speaker.wave.2" : "play")
-                                        .frame(minHeight: 44)
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel(isPlaying ? "Show playback for track \(track + 1)" : "Play track \(track + 1)")
-                                .accessibilityValue(isPlaying ? "Playing" : "")
-                                Spacer()
-                                Button {
-                                    model.enqueue(item, track: track)
-                                } label: {
-                                    Image(systemName: "text.badge.plus")
-                                        .frame(minWidth: 44, minHeight: 44)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Add track \(track + 1) to queue")
+                            TrackRow(title: "Track \(track + 1)",
+                                     transport: model.player.transport(recordingID: item.id, track: track,
+                                                                       generation: nil)) {
+                                model.play(item, track: track)
+                                showPlayback()
+                            } enqueue: {
+                                model.enqueue(item, track: track)
                             }
                         }
                     }
@@ -217,7 +350,7 @@ private struct NowPlayingView: View {
         List {
             if let recording = snapshot.recording {
                 Section("Now Playing") {
-                    Text(recording.title)
+                    Text(verbatim: recording.title)
                     if recording.collectionID == nil {
                         Picker("Track", selection: Binding(get: { playback.track }, set: model.select)) {
                             ForEach(0..<playback.count, id: \.self) { track in
@@ -225,6 +358,7 @@ private struct NowPlayingView: View {
                             }
                         }
                     } else {
+                        if let album = recording.packageAlbum { LabeledContent("Soundtrack", value: album) }
                         LabeledContent("Subsong", value: String(playback.track + 1))
                     }
                     LabeledContent("Status", value: playback.transport.rawValue)
@@ -243,12 +377,8 @@ private struct NowPlayingView: View {
                 } else {
                     Button("Play Next", action: model.next).disabled(model.busy)
                     ForEach(snapshot.upcoming) { item in
-                        VStack(alignment: .leading) {
-                            Text(item.recording.title)
-                            Text("Track \(item.track + 1)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
+                        LibraryTitle(title: item.recording.title,
+                                     subtitle: item.recording.packageAlbum ?? "Track \(item.track + 1)")
                         .swipeActions {
                             Button("Remove", role: .destructive) { model.dequeue(item.id) }
                         }

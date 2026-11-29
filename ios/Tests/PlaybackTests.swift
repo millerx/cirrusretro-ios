@@ -76,15 +76,15 @@ final class PlaybackTests: XCTestCase {
         var snapshot = PlayerSnapshot(recording: recording)
         snapshot.playback.track = track
 
-        XCTAssertFalse(snapshot.isPlaying(recordingID: recording.id, track: track))
+        XCTAssertNotEqual(snapshot.transport(recordingID: recording.id, track: track, generation: nil), .playing)
         snapshot.playback.transport = .playing
-        XCTAssertTrue(snapshot.isPlaying(recordingID: recording.id, track: track))
-        XCTAssertFalse(snapshot.isPlaying(recordingID: recording.id, track: 0))
-        XCTAssertFalse(snapshot.isPlaying(recordingID: other.id, track: track))
+        XCTAssertEqual(snapshot.transport(recordingID: recording.id, track: track, generation: nil), .playing)
+        XCTAssertNotEqual(snapshot.transport(recordingID: recording.id, track: 0, generation: nil), .playing)
+        XCTAssertNotEqual(snapshot.transport(recordingID: other.id, track: track, generation: nil), .playing)
         snapshot.playback.transport = .paused
-        XCTAssertFalse(snapshot.isPlaying(recordingID: recording.id, track: track))
+        XCTAssertNotEqual(snapshot.transport(recordingID: recording.id, track: track, generation: nil), .playing)
         snapshot.playback.transport = .stopped
-        XCTAssertFalse(snapshot.isPlaying(recordingID: recording.id, track: track))
+        XCTAssertNotEqual(snapshot.transport(recordingID: recording.id, track: track, generation: nil), .playing)
     }
 
     func testLibraryMigratesEachLegacyFormatAndSurvivesReopening() throws {
@@ -169,10 +169,12 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(first.added)
         XCTAssertEqual(first.recording.metadata.trackCount, 2)
         XCTAssertEqual(first.recording.metadata.defaultTrack, 1)
-        XCTAssertTrue(first.recording.matches("CIRRUS"))
-        XCTAssertTrue(first.recording.matches("two-tracks"))
-        XCTAssertTrue(second.matches("spc"))
-        XCTAssertFalse(second.matches("two-tracks"))
+        let catalog = LibraryCatalog(recordings: [first.recording, second])
+        XCTAssertEqual(catalog.search("CIRRUS").map(\.id), [
+            .route(.recording(first.recording.id)), .route(.recording(second.id))
+        ])
+        XCTAssertEqual(catalog.search("two-tracks").map(\.id), [.route(.recording(first.recording.id))])
+        XCTAssertEqual(catalog.search("spc").map(\.id), [.route(.recording(second.id))])
         XCTAssertEqual(try library.contents().recordings.map(\.title), ["BRR pulse", "PSG pulse", "Pulse pair"])
 
         try FileManager.default.removeItem(at: second.url)
@@ -245,16 +247,16 @@ final class PlaybackTests: XCTestCase {
             let moved = root.appendingPathComponent("held.nsf")
             try FileManager.default.moveItem(at: pair.url, to: moved)
             try player.play(pair, track: 1)
-            XCTAssertTrue(player.snapshot.isPlaying(recordingID: pair.id, track: 1))
+            XCTAssertEqual(player.snapshot.transport(recordingID: pair.id, track: 1, generation: nil), .playing)
             XCTAssertEqual(player.playback.remaining, remaining)
             XCTAssertFalse(player.snapshot.hasPrevious)
             XCTAssertEqual(player.upcoming.map(\.id), queued)
 
             try FileManager.default.moveItem(at: moved, to: pair.url)
             try player.play(pair, track: 0)
-            XCTAssertTrue(player.snapshot.isPlaying(recordingID: pair.id, track: 0))
+            XCTAssertEqual(player.snapshot.transport(recordingID: pair.id, track: 0, generation: nil), .playing)
             try player.play(pulse, track: 0)
-            XCTAssertTrue(player.snapshot.isPlaying(recordingID: pulse.id, track: 0))
+            XCTAssertEqual(player.snapshot.transport(recordingID: pulse.id, track: 0, generation: nil), .playing)
         }
     }
 
@@ -308,7 +310,7 @@ final class PlaybackTests: XCTestCase {
             try player.playback.play()
             XCTAssertFalse(SystemMedia.Command.previous.enabled(in: player.snapshot))
             XCTAssertEqual(SystemMedia.Command.next.run(on: player), .success)
-            XCTAssertTrue(player.snapshot.isPlaying(recordingID: nsf.id, track: 1))
+            XCTAssertEqual(player.snapshot.transport(recordingID: nsf.id, track: 1, generation: nil), .playing)
             XCTAssertFalse(SystemMedia.Command.next.enabled(in: player.snapshot))
             var info = try XCTUnwrap(SystemMedia.info(for: player.snapshot))
             XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Pulse pair · Track 2")
@@ -316,18 +318,18 @@ final class PlaybackTests: XCTestCase {
             XCTAssertNil(info[MPMediaItemPropertyPlaybackDuration])
 
             XCTAssertEqual(SystemMedia.Command.pause.run(on: player), .success)
-            XCTAssertFalse(player.snapshot.isPlaying(recordingID: nsf.id, track: 1))
+            XCTAssertNotEqual(player.snapshot.transport(recordingID: nsf.id, track: 1, generation: nil), .playing)
             info = try XCTUnwrap(SystemMedia.info(for: player.snapshot))
             XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
             XCTAssertEqual(SystemMedia.Command.play.run(on: player), .success)
             player.enqueue(vgm, track: 0)
             XCTAssertEqual(SystemMedia.Command.next.run(on: player), .success)
-            XCTAssertTrue(player.snapshot.isPlaying(recordingID: vgm.id, track: 0))
+            XCTAssertEqual(player.snapshot.transport(recordingID: vgm.id, track: 0, generation: nil), .playing)
             info = try XCTUnwrap(SystemMedia.info(for: player.snapshot))
             XCTAssertGreaterThan(try XCTUnwrap(info[MPMediaItemPropertyPlaybackDuration] as? Double), 0)
             XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1)
             XCTAssertEqual(SystemMedia.Command.previous.run(on: player), .success)
-            XCTAssertTrue(player.snapshot.isPlaying(recordingID: nsf.id, track: 1))
+            XCTAssertEqual(player.snapshot.transport(recordingID: nsf.id, track: 1, generation: nil), .playing)
             XCTAssertEqual(player.upcoming.first?.recording.id, vgm.id)
             player.playback.stop()
             XCTAssertNil(SystemMedia.info(for: player.snapshot))

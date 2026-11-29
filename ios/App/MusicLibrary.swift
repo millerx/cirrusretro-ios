@@ -78,6 +78,7 @@ struct Recording: Identifiable {
     var packageTitle: String? = nil
     var collectionID: String? = nil
     var generation: UUID? = nil
+    var packageAlbum: String? = nil
 
     var title: String {
         if let packageTitle { return packageTitle }
@@ -96,10 +97,6 @@ struct Recording: Identifiable {
         return data
     }
 
-    func matches(_ query: String) -> Bool {
-        query.isEmpty || [title, metadata.artist, metadata.copyright, fileName, metadata.format.rawValue]
-            .contains { $0.localizedStandardContains(query) }
-    }
 }
 
 // The model serializes all catalog operations on its library queue. Playback

@@ -1,4 +1,5 @@
 import Foundation
+import MediaPlayer
 import XCTest
 @testable import CirrusRetro
 
@@ -97,6 +98,81 @@ final class PackageTests: XCTestCase {
         XCTAssertFalse(try store.install(bytes))
     }
 
+    func testHierarchySearchKeepsCuratedOrderAndStableRoutes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        let id = "listening-atlas"
+        XCTAssertTrue(try store.install(pack("hierarchy-r1")))
+        let original = LibraryCatalog(collections: try store.contents().items)
+        let first = try XCTUnwrap(original.packages[id])
+        XCTAssertEqual(first.collection.manifest.games.map(\.title), ["Zéphyr Atlas", "Amber Harbor"])
+        XCTAssertEqual(first.games["atlas"]?.soundtracks.map(\.title), ["Atlas Suite", "Bonus Tones"])
+        XCTAssertEqual(first.soundtracks["atlas-suite"]?.manifest.tracks.map(\.title), ["Café Beacon Low", "Beacon High"])
+        let collectionRoute: LibrarySearchResult.Target = .route(.collection(id))
+        let gameRoute: LibrarySearchResult.Target = .route(.game(collection: id, id: "atlas"))
+        let suiteRoute: LibrarySearchResult.Target = .route(.soundtrack(collection: id, id: "atlas-suite"))
+        let low: LibrarySearchResult.Target = .track(collection: id, id: "beacon-low")
+        let high: LibrarySearchResult.Target = .track(collection: id, id: "beacon-high")
+        XCTAssertEqual(original.search("LISTENING-ATLAS").map(\.id), [collectionRoute])
+        XCTAssertEqual(original.search("  zephyr ").map(\.id), [gameRoute])
+        XCTAssertEqual(original.search("Atlas Suite").map(\.id), [suiteRoute])
+        XCTAssertEqual(original.search("beacon").map(\.id), [low, high])
+        XCTAssertEqual(original.search("ＣＡＦＥ").first?.context, "listening-atlas › Zéphyr Atlas › Atlas Suite")
+        XCTAssertTrue(original.search("missing").isEmpty)
+
+        XCTAssertTrue(try store.install(pack("hierarchy-r2")))
+        let current = LibraryCatalog(collections: try store.contents().items)
+        let revised = try XCTUnwrap(current.packages[id])
+        XCTAssertNotEqual(revised.collection.generation, first.collection.generation)
+        XCTAssertEqual(revised.collection.manifest.games.map(\.id), ["harbor", "atlas"])
+        XCTAssertEqual(revised.games["atlas"]?.soundtracks.map(\.id), ["atlas-extras", "atlas-suite"])
+        XCTAssertEqual(revised.soundtracks["atlas-suite"]?.manifest.tracks.map(\.id), ["beacon-high", "beacon-low"])
+        XCTAssertEqual(current.search("Atlas Suite (revised)").map(\.id), [suiteRoute])
+        XCTAssertEqual(current.search("beacon").map(\.id), [high, low])
+        XCTAssertEqual(revised.tracks["beacon-low"]?.manifest.playerIndex, 0)
+        XCTAssertEqual(revised.tracks["beacon-high"]?.manifest.playerIndex, 1)
+    }
+
+    func testLargeCollectionSearchAndNavigationTiming() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        XCTAssertTrue(try store.install(pack("signal-grid")))
+        let installed = try store.contents().items
+        let start = Date.timeIntervalSinceReferenceDate
+        let catalog = LibraryCatalog(collections: installed)
+        let indexing = (Date.timeIntervalSinceReferenceDate - start) * 1_000
+        let package = try XCTUnwrap(catalog.packages["signal-grid"])
+        XCTAssertEqual(package.games.count, 64)
+        XCTAssertEqual(package.soundtracks.count, 192)
+        XCTAssertEqual(package.tracks.count, 3072)
+        XCTAssertEqual(package.collection.manifest.games.first?.title, "Sector 64")
+
+        let queried = Date.timeIntervalSinceReferenceDate
+        for _ in 0..<20 {
+            let broad = catalog.search("signal")
+            XCTAssertEqual(broad.count, 3073)
+            XCTAssertEqual(broad.first?.title, "signal-grid")
+            XCTAssertEqual(broad.dropFirst().first?.title, "Signal 64.3.16")
+            XCTAssertEqual(broad.last?.title, "Signal 01.1.01")
+            XCTAssertEqual(catalog.search("signal 01.1.01").map(\.title), ["Signal 01.1.01"])
+        }
+        let search = (Date.timeIntervalSinceReferenceDate - queried) * 1_000 / 40
+
+        let opened = Date.timeIntervalSinceReferenceDate
+        for g in 1...64 {
+            let gameID = String(format: "sector-%02d", g)
+            let game = try XCTUnwrap(package.games[gameID])
+            let soundtrack = try XCTUnwrap(package.soundtracks[gameID + "-1"])
+            XCTAssertEqual(game.soundtracks.last?.id, soundtrack.manifest.id)
+            XCTAssertEqual(soundtrack.manifest.tracks.first?.index, 2)
+        }
+        let navigation = (Date.timeIntervalSinceReferenceDate - opened) * 1_000 / 64
+        print(String(format: "3,072 tracks: index %.2f ms, search %.2f ms/query, route lookup %.4f ms",
+                     indexing, search, navigation))
+    }
+
     func testOfflineInstallUpgradeConflictAndRemoval() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -110,7 +186,7 @@ final class PackageTests: XCTestCase {
         let first = try XCTUnwrap(store.contents().items.first)
         let tracks = first.manifest.games[0].soundtracks[0].tracks
         let inventory = Dictionary(uniqueKeysWithValues: first.manifest.files.map { ($0.path, $0) })
-        let low = try XCTUnwrap(store.recording(tracks[0], in: first, inventory: inventory))
+        let low = try XCTUnwrap(store.recording(tracks[0], in: first, inventory: inventory, album: "Test tones"))
         XCTAssertEqual(low.id, "pitch-pair/low")
         XCTAssertNotEqual(loose.id, low.id)
         XCTAssertEqual(try low.readForPlayback(), raw)
@@ -119,9 +195,21 @@ final class PackageTests: XCTestCase {
             defer { session.playback.shutdown() }
             try session.prepare(low, track: tracks[0].playerIndex)
             XCTAssertEqual(session.playback.state.track, 0) // NSF default is 1.
+            var active = session.snapshot
+            active.playback.transport = .playing
+            XCTAssertEqual(active.transport(recordingID: low.id, track: 0, generation: first.generation), .playing)
+            XCTAssertNil(active.transport(recordingID: low.id, track: 0, generation: UUID()))
+            let info = try XCTUnwrap(SystemMedia.info(for: active))
+            XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, tracks[0].title)
+            XCTAssertEqual(info[MPMediaItemPropertyAlbumTitle] as? String, "Test tones")
+            XCTAssertNil(info[MPMediaItemPropertyAlbumTrackCount])
+
             session.enqueue(loose, track: 0)
             session.enqueue(low, track: 0)
-            XCTAssertTrue(try store.install(pack("pitch-r2")))
+            XCTAssertTrue(try store.install(pack("pitch-r2"), didCommit: session.retireCollection))
+            XCTAssertNil(session.recording)
+            XCTAssertNil(SystemMedia.info(for: session.snapshot))
+            XCTAssertEqual(session.upcoming.map(\.recording.id), [loose.id])
             let updated = try XCTUnwrap(CollectionStore(applicationSupport: root).contents().items.first)
             let revised = updated.manifest.games[0].soundtracks[0].tracks
             XCTAssertEqual(revised.map(\.id), ["high", "low"])

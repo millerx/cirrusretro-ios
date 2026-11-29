@@ -23,8 +23,10 @@ struct PlayerSnapshot {
     var canAdvance: Bool { !upcoming.isEmpty || (recording?.collectionID == nil && playback.track + 1 < playback.count) }
     var canGoBack: Bool { hasPrevious || (recording?.collectionID == nil && playback.track > 0) }
 
-    func isPlaying(recordingID: Recording.ID, track: Int) -> Bool {
-        playback.transport == .playing && recording?.id == recordingID && playback.track == track
+    func transport(recordingID: Recording.ID, track: Int, generation: UUID?) -> PlaybackState.Transport? {
+        guard let recording, recording.id == recordingID, recording.generation == generation,
+              playback.track == track else { return nil }
+        return playback.transport
     }
 }
 
@@ -77,7 +79,13 @@ final class LibraryPlayer {
     }
 
     func play(_ item: Recording, track: Int) throws {
-        guard !snapshot.isPlaying(recordingID: item.id, track: track) else { return }
+        switch snapshot.transport(recordingID: item.id, track: track, generation: item.generation) {
+        case .playing: return
+        case .paused:
+            try playback.play()
+            return
+        default: break
+        }
         let previous = playback.hasPlayedSelection ? currentTrack : nil
         try start(item, track: track)
         if let previous { history.append(previous) }
@@ -109,11 +117,18 @@ final class LibraryPlayer {
         }
     }
 
+    func retireCollection(_ id: String) {
+        discardPackageTracks { $0.collectionID == id }
+    }
+
     func reconcileCollections(_ generations: [String: UUID]) {
-        func stale(_ item: Recording) -> Bool {
+        discardPackageTracks { item in
             guard let id = item.collectionID else { return false }
             return generations[id] != item.generation
         }
+    }
+
+    private func discardPackageTracks(where stale: (Recording) -> Bool) {
         history.removeAll { stale($0.recording) }
         upcoming.removeAll { stale($0.recording) }
         if let item = recording, stale(item) {
@@ -185,7 +200,7 @@ final class LibraryPlayer {
 final class PlayerModel: ObservableObject {
     @Published private(set) var player = PlayerSnapshot()
     @Published private(set) var recordings: [Recording] = []
-    @Published private(set) var collections: [InstalledCollection] = []
+    @Published private(set) var catalog = LibraryCatalog()
     @Published private(set) var busy = true
     @Published private(set) var importing = false
     @Published var libraryMessage: String?
@@ -207,7 +222,7 @@ final class PlayerModel: ObservableObject {
             }
         }
         media.connect(to: session)
-        updateLibrary { library in
+        updateLibrary { library, _ in
             do {
                 let legacy = try library.migrateLegacy()
                 return (legacy, nil)
@@ -225,30 +240,40 @@ final class PlayerModel: ObservableObject {
     // Storage edits are serialized and published together with a fresh catalog.
     // File coordination and emulator validation on import stay off the audio worker.
     private func updateLibrary(
-        _ edit: @escaping (MusicLibrary) throws -> (preferred: Recording?, message: String?),
+        _ edit: @escaping (MusicLibrary, (String) -> Void) throws -> (preferred: Recording?, message: String?),
         removed: Recording? = nil
     ) {
         let library = library
+        let session = session
         busy = true
         libraryQueue.async { [weak self] in
             var preferred: Recording?
             var message: String?
             var removedItem: Recording?
+            var retiredCollections = Set<String>()
             do {
-                (preferred, message) = try edit(library)
+                (preferred, message) = try edit(library) { id in
+                    retiredCollections.insert(id)
+                    // A later Files provider read in the same batch may take time.
+                    session.playback.queue.async { session.perform { $0.retireCollection(id) } }
+                }
                 removedItem = removed
             } catch {
                 message = error.localizedDescription
             }
 
-            let contents = Result { try library.contents() }
-            DispatchQueue.main.async { [weak self, preferred, message, removedItem] in
+            let contents = Result {
+                let contents = try library.contents()
+                let catalog = LibraryCatalog(collections: contents.collections, recordings: contents.recordings)
+                return (contents, catalog)
+            }
+            DispatchQueue.main.async { [weak self, preferred, message, removedItem, retiredCollections] in
                 guard let self else { return }
                 var notices = [message].compactMap { $0 }
                 switch contents {
-                case .success(let contents):
+                case .success(let (contents, catalog)):
                     self.recordings = contents.recordings
-                    self.collections = contents.collections
+                    self.catalog = catalog
                     let generations = Dictionary(uniqueKeysWithValues: contents.collections.map { ($0.id, $0.generation) })
                     if contents.unreadableEntries > 0 {
                         notices.append("Some library metadata could not be read.")
@@ -267,6 +292,10 @@ final class PlayerModel: ObservableObject {
                         self.recordings.removeAll { $0.id == removedItem.id }
                         self.perform { $0.remove(removedItem) }
                     }
+                    if removedItem != nil || !retiredCollections.isEmpty {
+                        let unchanged = self.catalog.collections.filter { !retiredCollections.contains($0.id) }
+                        self.catalog = LibraryCatalog(collections: unchanged, recordings: self.recordings)
+                    }
                 }
                 self.libraryMessage = notices.isEmpty ? nil : notices.joined(separator: "\n")
                 self.importing = false
@@ -278,7 +307,7 @@ final class PlayerModel: ObservableObject {
     func open(_ urls: [URL]) {
         guard !busy, !urls.isEmpty else { return }
         importing = true
-        updateLibrary { library in
+        updateLibrary { library, retire in
             var first: Recording?
             var added = 0, duplicates = 0, failed = 0
             var firstError: String?
@@ -286,7 +315,7 @@ final class PlayerModel: ObservableObject {
                 do {
                     if url.pathExtension.lowercased() == "cirruspack" {
                         let data = try MusicImport.fromFiles(url, limit: StoredArchive.limit)
-                        if try library.collections.install(data) { added += 1 } else { duplicates += 1 }
+                        if try library.collections.install(data, didCommit: retire) { added += 1 } else { duplicates += 1 }
                         continue
                     }
                     let result = try library.add(MusicImport.fromFiles(url), fileName: url.lastPathComponent)
@@ -308,22 +337,29 @@ final class PlayerModel: ObservableObject {
 
     func remove(_ collection: InstalledCollection) {
         guard !busy else { return }
-        updateLibrary { library in
+        updateLibrary { library, retire in
             try library.collections.remove(collection)
+            retire(collection.id)
             return (nil, nil)
         }
     }
 
-    func play(_ track: PackManifest.Track, in collection: InstalledCollection,
-              inventory: [String: PackManifest.File]) {
-        guard !busy, collections.contains(where: { $0.generation == collection.generation }),
-              let item = library.collections.recording(track, in: collection, inventory: inventory) else { return }
-        play(item, track: track.playerIndex)
+    func selectPackageTrack(collection id: String, track trackID: String, enqueue: Bool) {
+        guard !busy, let package = catalog.packages[id], let track = package.tracks[trackID],
+              let item = library.collections.recording(track.manifest, in: package.collection,
+                                                       inventory: package.inventory,
+                                                       album: track.soundtrack.manifest.title) else { return }
+        let index = track.manifest.playerIndex
+        if enqueue {
+            self.enqueue(item, track: index)
+        } else {
+            play(item, track: index)
+        }
     }
 
     func remove(_ item: Recording) {
         guard !busy else { return }
-        updateLibrary({ library in
+        updateLibrary({ library, _ in
             try library.remove(item)
             return (nil, nil)
         }, removed: item)
