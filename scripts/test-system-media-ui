@@ -5,13 +5,22 @@ cd "$(dirname "$0")/.."
 out=${1:?usage: scripts/test-system-media-ui NEW_OUTPUT_DIRECTORY}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+# Default to the build SDK. Set MEDIA_UI_OS explicitly to compare another installed runtime.
+version=${MEDIA_UI_OS:-$(xcrun --sdk iphonesimulator --show-sdk-version)}
 read -r runtime device < <(xcrun simctl list devices available -j | python3 -c '
 import json, re, sys
 devices = json.load(sys.stdin)["devices"]
 phones = [(runtime, d) for runtime, group in devices.items() if ".iOS-" in runtime
          for d in group if d["name"].startswith("iPhone") and d["isAvailable"]]
-runtime, device = max(phones, key=lambda p: tuple(map(int, re.match(r".*\.iOS-(\d+(?:-\d+)*)", p[0])[1].split("-"))))
-print(runtime, device["deviceTypeIdentifier"])')
+def version_of(runtime):
+    return re.match(r".*\.iOS-(\d+(?:-\d+)*)", runtime)[1].replace("-", ".")
+requested = sys.argv[1]
+matches = [(r, d) for r, d in phones if version_of(r) == requested]
+if not matches:
+    sys.exit(f"No iPhone simulator for iOS {requested}. Available: {sorted({version_of(r) for r, _ in phones})}")
+runtime, device = matches[0]
+print(runtime, device["deviceTypeIdentifier"])' "$version")
+echo "System media UI on $device, runtime $runtime"
 udid=$(xcrun simctl create "Cirrus media UI $$" "$device" "$runtime")
 trap 'xcrun simctl delete "$udid"' EXIT
 xcrun simctl boot "$udid"

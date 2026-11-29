@@ -57,9 +57,11 @@ final class SystemMediaUITests: XCTestCase {
         drag(in: reference, x: 0.15, from: 0.001, to: 0.85)
         let sheet = board.windows["SBCoverSheetWindow"]
         let pause = sheet.buttons["Pause"]
-        let appeared = pause.waitForExistence(timeout: 5)
+        let title = sheet.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "Reference tone")).firstMatch
+        let appeared = title.waitForExistence(timeout: 5)
         capture("AVKit reference pull-down", board: board)
-        XCTAssertTrue(appeared && pause.isHittable, "The reference AVKit player also lacks system controls")
+        XCTAssertTrue(appeared && pause.exists && pause.isHittable, "The reference AVKit player also lacks system controls")
     }
 
     @MainActor

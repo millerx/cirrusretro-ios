@@ -28,7 +28,6 @@ final class NativeNowPlaying: MediaPresentation {
     private var session: MediaSession<Model>?
     private var activation: Task<Void, Never>?
     private var activationID: UUID?
-    private var retryAfterProgress = false
     private var itemID: UUID?
     private var transport = PlaybackState.Transport.stopped
     var isSystemPrimary: Bool { session?.isSystemPrimary == true }
@@ -74,11 +73,7 @@ final class NativeNowPlaying: MediaPresentation {
             }
         ]
         if session == nil { session = MediaSession(model) }
-        if newItem || beganPlaying {
-            cancelActivation()
-            retryAfterProgress = true
-            requestPrimary()
-        }
+        if newItem || beganPlaying { requestPrimary() }
     }
 
     func progress(_ state: PlaybackState, at date: Date) {
@@ -86,10 +81,6 @@ final class NativeNowPlaying: MediaPresentation {
         model?.playbackSnapshot = MediaPlaybackSnapshot(
             state: state.transport == .playing && !state.seeking ? .playing(rate: 1) : .paused,
             elapsedTime: state.elapsed, timestamp: date)
-        if retryAfterProgress, state.elapsed > 0, activation == nil, UIApplication.shared.applicationState != .background {
-            retryAfterProgress = false
-            requestPrimary()
-        }
     }
 
     func requestPrimary() {
@@ -103,26 +94,24 @@ final class NativeNowPlaying: MediaPresentation {
                     self?.activationID = nil
                 }
             }
-            var operation = "application"
             do {
                 try Task.checkCancellation()
-                if !session.isApplicationPrimary {
+                if UIApplication.shared.applicationState == .background {
                     try await session.requestToBecomeApplicationPrimary()
+                    try Task.checkCancellation()
+                    guard UIApplication.shared.applicationState == .active && !session.isSystemPrimary else { return }
                 }
-                try Task.checkCancellation()
-                guard self?.activationID == id, self?.transport == .playing,
-                      UIApplication.shared.applicationState != .background, !session.isSystemPrimary else { return }
-                operation = "system"
-                try await session.requestToBecomeSystemPrimary()
+                if self?.activationID == id, self?.transport == .playing {
+                    try await session.requestToBecomeSystemPrimary()
+                }
             } catch where !Task.isCancelled {
                 Logger(subsystem: "org.cirrusretro.player", category: "NowPlaying")
-                    .error("Could not make playback primary (\(operation, privacy: .public), app state \(UIApplication.shared.applicationState.rawValue), eligible \(session.canBecomeApplicationPrimary), app primary \(session.isApplicationPrimary), system primary \(session.isSystemPrimary)): \(String(describing: error), privacy: .public)")
+                    .error("Could not make playback primary: \(error.localizedDescription, privacy: .public)")
             } catch {}
         }
     }
 
     private func cancelActivation() {
-        retryAfterProgress = false
         activation?.cancel()
         activation = nil
         activationID = nil
