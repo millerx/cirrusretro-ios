@@ -13,6 +13,7 @@ Reconcile at each milestone boundary. ROADMAP.md defines active scope; do not im
 | Playlists, channel controls, visualizations | Post-MVP. |
 | iPad-specific development | Indefinitely deferred; iPhone only. |
 | Fully automated cloud session handoffs | Deferred unless supported subscription-only capability becomes available; use established fallback. |
-| M5A package interoperability | Active. Pin the v1 Builder contract, restrict package VGM to its published PSG profile, and verify offline revisions and removal on iPhone. |
+| M5A package interoperability | Complete; imported v1 packages and validated interoperability. Revisit compatibility only for future contract changes. |
 | Cross-project capacity and identity | Before full-console acceptance, agree on independent namespaces or a versioned larger/sharded contract, cross-shard identity and atomic updates. Measure real manifests, file counts, disk space and iPhone performance. |
+| App Store Connect export-compliance questionnaire | **Required in M5B / 0.5.1:** review app and linked dependencies to confirm no non-exempt encryption; add Boolean `ITSAppUsesNonExemptEncryption = false` to `ios/App/Info.plist`. Make `scripts/archive-ios` fail if the archived Release `Info.plist` omits the key or does not contain Boolean false. Confirm on next processed TestFlight upload that App Store Connect no longer prompts. Already-uploaded 0.5.0 (11) must be handled manually. If the encryption assessment changes, stop and reassess rather than falsify the declaration. |
 | Subsequent library milestones | Proposed M5B hierarchy, M5C timing and playback policies, M5D shuffle/repeat/favorites, M5E NES integration and M6 UI polish. See ROADMAP.md for versions. |
