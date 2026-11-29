@@ -2,29 +2,28 @@ import Foundation
 import CryptoKit
 
 enum MusicImport {
-    static func read(_ url: URL) throws -> Data {
+    static func read(_ url: URL, limit: Int = Int(CR_MUSIC_MAX_BYTES)) throws -> Data {
         guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw PlayerFailure("Choose a regular music file")
         }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        let limit = Int(CR_MUSIC_MAX_BYTES)
         var data = Data()
         while data.count <= limit {
             let size = min(65536, limit + 1 - data.count)
             guard let chunk = try file.read(upToCount: size), !chunk.isEmpty else { return data }
             data.append(chunk)
         }
-        throw PlayerFailure("This file exceeds the 8 MiB import limit")
+        throw PlayerFailure("This file exceeds the \(limit >> 20) MiB import limit")
     }
 
-    static func fromFiles(_ url: URL) throws -> Data {
+    static func fromFiles(_ url: URL, limit: Int = Int(CR_MUSIC_MAX_BYTES)) throws -> Data {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var result: Result<Data, Error>?
         var error: NSError?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { local in
-            result = Result { try read(local) }
+            result = Result { try read(local, limit: limit) }
         }
         if let error { throw error }
         guard let result else { throw PlayerFailure("Files could not open this document") }
@@ -75,8 +74,14 @@ struct Recording: Identifiable {
     let url: URL
     let available: Bool
 
+    var packageHash: String? = nil
+    var packageTitle: String? = nil
+    var collectionID: String? = nil
+    var generation: UUID? = nil
+
     var title: String {
-        metadata.title.isEmpty ? fileName : metadata.title
+        if let packageTitle { return packageTitle }
+        return metadata.title.isEmpty ? fileName : metadata.title
     }
 
     static func contentID(_ data: Data) -> String {
@@ -85,7 +90,7 @@ struct Recording: Identifiable {
 
     func readForPlayback() throws -> Data {
         let data = try MusicImport.read(url)
-        guard Self.contentID(data) == id else {
+        guard Self.contentID(data) == (packageHash ?? id) else {
             throw PlayerFailure("Library file has changed. Import the original file again to restore playback.")
         }
         return data
@@ -107,14 +112,17 @@ struct MusicLibrary {
 
     struct Contents {
         var recordings: [Recording] = []
+        var collections: [InstalledCollection] = []
         var unreadableEntries = 0
     }
 
+    let collections: CollectionStore
     private let root: URL
     private let legacy: URL
     private let files = FileManager.default
 
     init(applicationSupport: URL) {
+        collections = CollectionStore(applicationSupport: applicationSupport)
         root = applicationSupport.appendingPathComponent("MusicLibrary", isDirectory: true)
         legacy = applicationSupport.appendingPathComponent("current.nsf")
     }
@@ -136,6 +144,9 @@ struct MusicLibrary {
             let order = $0.title.localizedStandardCompare($1.title)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
+        let packages = try collections.contents()
+        result.collections = packages.items
+        result.unreadableEntries += packages.unreadable
         return result
     }
 

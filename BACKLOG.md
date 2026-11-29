@@ -13,3 +13,6 @@ Reconcile at each milestone boundary. ROADMAP.md defines active scope; do not im
 | Playlists, channel controls, visualizations | Post-MVP. |
 | iPad-specific development | Indefinitely deferred; iPhone only. |
 | Fully automated cloud session handoffs | Deferred unless supported subscription-only capability becomes available; use established fallback. |
+| M5A package interoperability | Active. Pin the v1 Builder contract, restrict package VGM to its published PSG profile, and verify offline revisions and removal on iPhone. |
+| Cross-project capacity and identity | Before full-console acceptance, agree on independent namespaces or a versioned larger/sharded contract, cross-shard identity and atomic updates. Measure real manifests, file counts, disk space and iPhone performance. |
+| Subsequent library milestones | Proposed M5B hierarchy, M5C timing and playback policies, M5D shuffle/repeat/favorites, M5E NES integration and M6 UI polish. See ROADMAP.md for versions. |

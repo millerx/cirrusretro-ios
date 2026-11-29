@@ -10,7 +10,7 @@ static uint32_t le32(const uint8_t *p)
    and follows one backward edge at END. Validate both cursor and work bounds
    across that edge before giving it any input. */
 static const char *scan(const uint8_t *b, size_t pos, size_t end, size_t loop,
-                        int fm, cr_music_info *info)
+                        int fm, int exact_end, cr_music_info *info)
 {
     uint64_t frames = 0, loop_frame = 0;
     size_t loop_commands = 0, bank_size = 0, pcm = 0;
@@ -32,6 +32,8 @@ static const char *scan(const uint8_t *b, size_t pos, size_t end, size_t loop,
         size_t left = end - pos;
         unsigned wait = 0;
         if (cmd == 0x66) {
+            if (exact_end && pos != end)
+                return "unexpected data after VGM end command";
             if (loop && (!in_loop || loop_frame == frames ||
                          loop_commands > (frames - loop_frame) * 8))
                 return "invalid VGM loop target or timing";
@@ -137,5 +139,19 @@ const char *cr_validate_vgm(const uint8_t *b, size_t size, cr_music_info *info)
     uint32_t rel = le32(b + 0x1c);
     if (rel && (rel >= end - 0x1c || 0x1c + rel < start))
         return "invalid VGM loop offset";
-    return scan(b, start, end, rel ? 0x1c + rel : 0, fm != 0, info);
+    return scan(b, start, end, rel ? 0x1c + rel : 0, fm != 0, 0, info);
+}
+
+const char *cr_check_pack_vgm(const uint8_t *b, size_t size)
+{
+    if (!b || size <= 64 || size > CR_MUSIC_MAX_BYTES || memcmp(b, "Vgm ", 4) ||
+        le32(b + 4) != size - 4 || le32(b + 8) != 0x100 ||
+        le32(b + 12) < 3000000 || le32(b + 12) > 4100000)
+        return "expected a raw VGM 1.00 PSG package payload";
+    for (size_t i = 16; i < 64; ++i) {
+        if ((i < 24 || i >= 28) && b[i])
+            return "unsupported VGM package header";
+    }
+    cr_music_info info = {0};
+    return scan(b, 64, size, 0, 0, 1, &info);
 }

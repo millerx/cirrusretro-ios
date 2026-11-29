@@ -47,6 +47,8 @@ const char *cr_music_select(cr_music *music, unsigned track);
    A block that exceeds the remaining frame_limit allowance leaves the position unchanged.
    An engine error requires selecting a track again or closing. */
 const char *cr_music_render(cr_music *music, int16_t *pcm, size_t frames);
+/* Check the narrower cirruspack v1 PSG profile. No allocation or emulation. */
+const char *cr_check_pack_vgm(const uint8_t *bytes, size_t size);
 /* Accepts NULL. Release each successful open exactly once. */
 void cr_music_close(cr_music *music);
 

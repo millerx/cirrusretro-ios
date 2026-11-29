@@ -20,8 +20,8 @@ struct PlayerSnapshot {
     var hasPrevious = false
     var resumePending = false
 
-    var canAdvance: Bool { !upcoming.isEmpty || playback.track + 1 < playback.count }
-    var canGoBack: Bool { hasPrevious || playback.track > 0 }
+    var canAdvance: Bool { !upcoming.isEmpty || (recording?.collectionID == nil && playback.track + 1 < playback.count) }
+    var canGoBack: Bool { hasPrevious || (recording?.collectionID == nil && playback.track > 0) }
 
     func isPlaying(recordingID: Recording.ID, track: Int) -> Bool {
         playback.transport == .playing && recording?.id == recordingID && playback.track == track
@@ -109,6 +109,19 @@ final class LibraryPlayer {
         }
     }
 
+    func reconcileCollections(_ generations: [String: UUID]) {
+        func stale(_ item: Recording) -> Bool {
+            guard let id = item.collectionID else { return false }
+            return generations[id] != item.generation
+        }
+        history.removeAll { stale($0.recording) }
+        upcoming.removeAll { stale($0.recording) }
+        if let item = recording, stale(item) {
+            playback.shutdown()
+            recording = nil
+        }
+    }
+
     func next() throws {
         let previous = playback.hasPlayedSelection ? currentTrack : nil
         var advanced = false
@@ -149,7 +162,7 @@ final class LibraryPlayer {
     func advance() throws {
         if !upcoming.isEmpty {
             try next()
-        } else if let recording, playback.state.track + 1 < playback.state.count {
+        } else if let recording, recording.collectionID == nil, playback.state.track + 1 < playback.state.count {
             try play(recording, track: playback.state.track + 1)
         }
     }
@@ -159,7 +172,7 @@ final class LibraryPlayer {
         if let last = history.last {
             try start(last.recording, track: last.track)
             history.removeLast()
-        } else if current.track > 0 {
+        } else if current.recording.collectionID == nil, current.track > 0 {
             try start(current.recording, track: current.track - 1)
         } else {
             return
@@ -172,6 +185,7 @@ final class LibraryPlayer {
 final class PlayerModel: ObservableObject {
     @Published private(set) var player = PlayerSnapshot()
     @Published private(set) var recordings: [Recording] = []
+    @Published private(set) var collections: [InstalledCollection] = []
     @Published private(set) var busy = true
     @Published private(set) var importing = false
     @Published var libraryMessage: String?
@@ -234,11 +248,14 @@ final class PlayerModel: ObservableObject {
                 switch contents {
                 case .success(let contents):
                     self.recordings = contents.recordings
+                    self.collections = contents.collections
+                    let generations = Dictionary(uniqueKeysWithValues: contents.collections.map { ($0.id, $0.generation) })
                     if contents.unreadableEntries > 0 {
                         notices.append("Some library metadata could not be read.")
                     }
                     let first = preferred ?? contents.recordings.first(where: \.available)
                     self.perform { session in
+                        session.reconcileCollections(generations)
                         if let removedItem { session.remove(removedItem) }
                         if removedItem == nil, session.recording == nil, let first {
                             try session.prepare(first)
@@ -267,6 +284,11 @@ final class PlayerModel: ObservableObject {
             var firstError: String?
             for url in urls {
                 do {
+                    if url.pathExtension.lowercased() == "cirruspack" {
+                        let data = try MusicImport.fromFiles(url, limit: StoredArchive.limit)
+                        if try library.collections.install(data) { added += 1 } else { duplicates += 1 }
+                        continue
+                    }
                     let result = try library.add(MusicImport.fromFiles(url), fileName: url.lastPathComponent)
                     if first == nil { first = result.recording }
                     if result.added { added += 1 } else { duplicates += 1 }
@@ -282,6 +304,21 @@ final class PlayerModel: ObservableObject {
             }
             return (first, summary)
         }
+    }
+
+    func remove(_ collection: InstalledCollection) {
+        guard !busy else { return }
+        updateLibrary { library in
+            try library.collections.remove(collection)
+            return (nil, nil)
+        }
+    }
+
+    func play(_ track: PackManifest.Track, in collection: InstalledCollection,
+              inventory: [String: PackManifest.File]) {
+        guard !busy, collections.contains(where: { $0.generation == collection.generation }),
+              let item = library.collections.recording(track, in: collection, inventory: inventory) else { return }
+        play(item, track: track.playerIndex)
     }
 
     func remove(_ item: Recording) {
