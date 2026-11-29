@@ -109,12 +109,17 @@ final class SystemMedia {
         let state = snapshot.playback
         guard let recording = snapshot.recording, state.transport != .stopped else { return nil }
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: state.count > 1 ? "\(recording.title) · Track \(state.track + 1)" : recording.title,
-            MPMediaItemPropertyAlbumTrackNumber: state.track + 1,
-            MPMediaItemPropertyAlbumTrackCount: state.count,
+            MPMediaItemPropertyTitle: recording.title,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: state.elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: state.transport == .playing ? 1.0 : 0.0
         ]
+        if recording.collectionID == nil {
+            if state.count > 1 { info[MPMediaItemPropertyTitle] = "\(recording.title) · Track \(state.track + 1)" }
+            info[MPMediaItemPropertyAlbumTrackNumber] = state.track + 1
+            info[MPMediaItemPropertyAlbumTrackCount] = state.count
+        } else if let album = recording.packageAlbum {
+            info[MPMediaItemPropertyAlbumTitle] = album
+        }
         if !state.artist.isEmpty { info[MPMediaItemPropertyArtist] = state.artist }
         info[MPMediaItemPropertyPlaybackDuration] = state.duration
         return info

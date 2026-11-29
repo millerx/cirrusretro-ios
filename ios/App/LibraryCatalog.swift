@@ -1,0 +1,110 @@
+import Foundation
+
+enum LibraryRoute: Hashable {
+    case collection(String)
+    case game(collection: String, id: String)
+    case soundtrack(collection: String, id: String)
+    case imports
+    case recording(Recording.ID)
+}
+
+struct CollectionCatalog {
+    struct Soundtrack {
+        let manifest: PackManifest.Soundtrack
+        let gameTitle: String
+    }
+
+    struct Track {
+        let manifest: PackManifest.Track
+        let soundtrack: Soundtrack
+    }
+
+    let collection: InstalledCollection
+    let games: [String: PackManifest.Game]
+    let soundtracks: [String: Soundtrack]
+    let tracks: [String: Track]
+    let inventory: [String: PackManifest.File]
+
+    init(_ collection: InstalledCollection) {
+        self.collection = collection
+        inventory = Dictionary(collection.manifest.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        var games: [String: PackManifest.Game] = [:]
+        var soundtracks: [String: Soundtrack] = [:]
+        var tracks: [String: Track] = [:]
+        for game in collection.manifest.games {
+            games[game.id] = game
+            for manifest in game.soundtracks {
+                let soundtrack = Soundtrack(manifest: manifest, gameTitle: game.title)
+                soundtracks[manifest.id] = soundtrack
+                for track in manifest.tracks {
+                    tracks[track.id] = Track(manifest: track, soundtrack: soundtrack)
+                }
+            }
+        }
+        self.games = games
+        self.soundtracks = soundtracks
+        self.tracks = tracks
+    }
+}
+
+struct LibrarySearchResult: Identifiable {
+    enum Target: Hashable {
+        case route(LibraryRoute)
+        case track(collection: String, id: String)
+    }
+
+    let id: Target
+    let title: String
+    let context: String
+    fileprivate let searchable: String
+
+    fileprivate init(_ id: Target, title: String, context: String, keywords: [String] = []) {
+        self.id = id
+        self.title = title
+        self.context = context
+        searchable = Self.fold(([title] + keywords).joined(separator: "\n"))
+    }
+
+    fileprivate static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+    }
+}
+
+struct LibraryCatalog {
+    let collections: [InstalledCollection]
+    let packages: [String: CollectionCatalog]
+    private let entries: [LibrarySearchResult]
+
+    init(collections: [InstalledCollection] = [], recordings: [Recording] = []) {
+        self.collections = collections
+        packages = Dictionary(uniqueKeysWithValues: collections.map { ($0.id, CollectionCatalog($0)) })
+        var entries: [LibrarySearchResult] = []
+        for collection in collections {
+            let id = collection.id
+            entries.append(.init(.route(.collection(id)), title: id, context: "Collection · r\(collection.manifest.revision)"))
+            for game in collection.manifest.games {
+                entries.append(.init(.route(.game(collection: id, id: game.id)), title: game.title, context: id))
+                for soundtrack in game.soundtracks {
+                    entries.append(.init(.route(.soundtrack(collection: id, id: soundtrack.id)),
+                                         title: soundtrack.title, context: "\(id) › \(game.title)"))
+                    for track in soundtrack.tracks {
+                        entries.append(.init(.track(collection: id, id: track.id), title: track.title,
+                                             context: "\(id) › \(game.title) › \(soundtrack.title)"))
+                    }
+                }
+            }
+        }
+        for item in recordings {
+            entries.append(.init(.route(.recording(item.id)), title: item.title, context: "Individual Imports",
+                                 keywords: [item.metadata.artist, item.metadata.copyright,
+                                            item.fileName, item.metadata.format.rawValue]))
+        }
+        self.entries = entries
+    }
+
+    func search(_ query: String) -> [LibrarySearchResult] {
+        let needle = LibrarySearchResult.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !needle.isEmpty else { return [] }
+        return entries.filter { $0.searchable.contains(needle) }
+    }
+}
