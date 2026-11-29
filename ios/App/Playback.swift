@@ -140,6 +140,7 @@ final class Playback {
         releaseOutput()
         cr_music_close(handle)
         handle = nil
+        hasPlayedSelection = false
         transportState = PlaybackState()
     }
 

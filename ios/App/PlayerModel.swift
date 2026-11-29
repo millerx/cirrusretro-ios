@@ -1,12 +1,6 @@
 import Foundation
 import Combine
 
-struct QueuedTrack: Identifiable {
-    let id = UUID()
-    let recording: Recording
-    let track: Int
-}
-
 private struct QueueSkip: LocalizedError {
     let errorDescription: String?
     let advanced: Bool
@@ -19,8 +13,11 @@ struct PlayerSnapshot {
     var message: String?
     var hasPrevious = false
     var resumePending = false
+    var shuffle = false
+    var repeatMode = RepeatMode.off
+    var canRepeatQueue = false
 
-    var canAdvance: Bool { !upcoming.isEmpty || (recording?.collectionID == nil && playback.track + 1 < playback.count) }
+    var canAdvance: Bool { !upcoming.isEmpty || canRepeatQueue || (recording?.collectionID == nil && playback.track + 1 < playback.count) }
     var canGoBack: Bool { hasPrevious || (recording?.collectionID == nil && playback.track > 0) }
 
     func transport(recordingID: Recording.ID, track: Int, generation: UUID?) -> PlaybackState.Transport? {
@@ -34,22 +31,37 @@ struct PlayerSnapshot {
 // worker. The audio callback continues to consume only the PCM ring.
 final class LibraryPlayer {
     let playback: Playback
-    private(set) var recording: Recording?
-    private(set) var upcoming: [QueuedTrack] = []
+    private let preferences: ListeningPreferences?
+    private var queue: ListeningQueue
+    private var repeatMode: RepeatMode
+    private var selection: QueuedTrack?
+    var recording: Recording? { selection?.recording }
+    var upcoming: [QueuedTrack] { queue.upcoming }
     private var history: [QueuedTrack] = []
+
     var snapshot: PlayerSnapshot {
         PlayerSnapshot(playback: playback.state, recording: recording, upcoming: upcoming,
-                       hasPrevious: !history.isEmpty, resumePending: playback.resumeAfterInterruption)
+                       hasPrevious: !history.isEmpty, resumePending: playback.resumeAfterInterruption,
+                       shuffle: queue.isShuffled, repeatMode: repeatMode, canRepeatQueue: canRepeatQueue)
+    }
+
+    private var canRepeatQueue: Bool {
+        repeatMode == .all && (!queue.cycle.isEmpty || playback.hasPlayedSelection && selection != nil)
     }
 
     var publish: ((PlayerSnapshot) -> Void)?
 
-    init(playback: Playback = Playback()) {
+    init(playback: Playback = Playback(), preferences: ListeningPreferences? = nil,
+         randomIndex: @escaping (Range<Int>) -> Int = { Int.random(in: $0) }) {
         self.playback = playback
+        self.preferences = preferences
+        queue = ListeningQueue(randomIndex: randomIndex)
+        queue.setShuffle(preferences?.shuffle ?? false)
+        repeatMode = preferences?.repeatMode ?? .off
         playback.notify = { [weak self] state in
             self?.perform {
                 if let error = state.error { throw PlayerFailure(error) }
-                try $0.next()
+                try $0.completed()
             }
         }
     }
@@ -76,84 +88,129 @@ final class LibraryPlayer {
     func prepare(_ item: Recording, track: Int? = nil, continuingSession: Bool = false) throws {
         let data = try item.readForPlayback()
         try playback.load(data, track: track, continuingSession: continuingSession)
-        recording = item
+        selection = QueuedTrack(recording: item, track: playback.state.track)
+    }
+
+    func setShuffle(_ enabled: Bool) {
+        queue.setShuffle(enabled)
+        preferences?.shuffle = enabled
+    }
+
+    func setRepeatMode(_ mode: RepeatMode) {
+        repeatMode = mode
+        preferences?.repeatMode = mode
+    }
+
+    func play() throws {
+        try playback.play()
+        if let selection { queue.register(selection) }
     }
 
     func play(_ item: Recording, track: Int) throws {
-        switch snapshot.transport(recordingID: item.id, track: track, generation: item.generation) {
-        case .playing: return
-        case .paused:
-            try playback.play()
+        if let selection, selection.recording.id == item.id,
+           selection.recording.generation == item.generation, selection.track == track {
+            try play()
             return
-        default: break
         }
-        let previous = playback.hasPlayedSelection ? currentTrack : nil
-        try start(item, track: track)
+        let previous = playback.hasPlayedSelection ? selection : nil
+        let entry = QueuedTrack(recording: item, track: track)
+        try start(entry)
+        queue.begin(with: entry)
         if let previous { history.append(previous) }
     }
 
-    private var currentTrack: QueuedTrack? {
-        recording.map { QueuedTrack(recording: $0, track: playback.state.track) }
+    func select(_ track: Int) throws {
+        guard let current = selection, current.track != track else { return }
+        let previous = playback.hasPlayedSelection ? current : nil
+        defer {
+            // A restart can fail after the selection itself has changed.
+            if playback.state.track == track {
+                let entry = QueuedTrack(recording: current.recording, track: track)
+                selection = entry
+                queue.begin(with: entry)
+                if let previous { history.append(previous) }
+            }
+        }
+        try playback.select(track)
     }
 
-    private func start(_ item: Recording, track: Int) throws {
-        try prepare(item, track: track, continuingSession: true)
+    private func load(_ entry: QueuedTrack) throws {
+        try prepare(entry.recording, track: entry.track, continuingSession: true)
+        selection = entry
+    }
+
+    private func start(_ entry: QueuedTrack) throws {
+        try load(entry)
         try playback.play()
     }
 
     func enqueue(_ item: Recording, track: Int) {
-        upcoming.append(QueuedTrack(recording: item, track: track))
+        queue.append(QueuedTrack(recording: item, track: track))
     }
 
     func dequeue(_ id: QueuedTrack.ID) {
-        upcoming.removeAll { $0.id == id }
+        queue.removeUpcoming(id)
     }
 
     func remove(_ item: Recording) {
-        history.removeAll { $0.recording.id == item.id }
-        upcoming.removeAll { $0.recording.id == item.id }
-        if recording?.id == item.id {
-            playback.shutdown()
-            recording = nil
-        }
+        discardTracks { $0.id == item.id }
     }
 
     func retireCollection(_ id: String) {
-        discardPackageTracks { $0.collectionID == id }
+        discardTracks { $0.collectionID == id }
     }
 
     func reconcileCollections(_ generations: [String: UUID]) {
-        discardPackageTracks { item in
+        discardTracks { item in
             guard let id = item.collectionID else { return false }
             return generations[id] != item.generation
         }
     }
 
-    private func discardPackageTracks(where stale: (Recording) -> Bool) {
+    private func discardTracks(where stale: (Recording) -> Bool) {
         history.removeAll { stale($0.recording) }
-        upcoming.removeAll { stale($0.recording) }
+        queue.remove { stale($0.recording) }
         if let item = recording, stale(item) {
             playback.shutdown()
-            recording = nil
+            selection = nil
         }
     }
 
-    func next() throws {
-        let previous = playback.hasPlayedSelection ? currentTrack : nil
+    private func completed() throws {
+        if repeatMode == .one {
+            try playback.play()
+        } else {
+            try next()
+        }
+    }
+
+    private func next() throws {
+        let previous = playback.hasPlayedSelection ? selection : nil
+        if let previous { queue.register(previous) }
+        var restarted = false
         var advanced = false
         var firstFailure: String?
         var skipped = 0
-        while !upcoming.isEmpty {
-            let item = upcoming.removeFirst()
-            guard let error = try startQueuedTrack(item) else {
+        while true {
+            if let entry = queue.takeNext() {
+                if let error = try startQueuedTrack(entry) {
+                    queue.remove { $0.id == entry.id }
+                    skipped += 1
+                    if firstFailure == nil {
+                        firstFailure = "\(entry.recording.title) — \(error.localizedDescription)"
+                    }
+                    continue
+                }
+                queue.didPlay(entry)
+                if let previous, previous.id != entry.id { history.append(previous) }
                 advanced = true
-                if let previous { history.append(previous) }
                 break
             }
-            skipped += 1
-            if firstFailure == nil {
-                firstFailure = "\(item.recording.title) — \(error.localizedDescription)"
-            }
+            guard canRepeatQueue, !restarted else { break }
+            queue.restart(after: previous)
+            // Keep a cycle of navigation history without growing across wraps.
+            history = Array(history.suffix(max(0, queue.cycle.count - 1)))
+            restarted = true
         }
         if let firstFailure {
             throw QueueSkip(errorDescription: "Skipped \(skipped) queued item(s). \(firstFailure)", advanced: advanced)
@@ -162,7 +219,7 @@ final class LibraryPlayer {
 
     private func startQueuedTrack(_ item: QueuedTrack) throws -> Error? {
         do {
-            try prepare(item.recording, track: item.track, continuingSession: true)
+            try load(item)
         } catch {
             return error
         }
@@ -176,7 +233,7 @@ final class LibraryPlayer {
     }
 
     func advance() throws {
-        if !upcoming.isEmpty {
+        if !upcoming.isEmpty || canRepeatQueue {
             try next()
         } else if let recording, recording.collectionID == nil, playback.state.track + 1 < playback.state.count {
             try play(recording, track: playback.state.track + 1)
@@ -184,16 +241,19 @@ final class LibraryPlayer {
     }
 
     func previous() throws {
-        guard let current = currentTrack else { return }
+        let current = selection
+        let previous: QueuedTrack
         if let last = history.last {
-            try start(last.recording, track: last.track)
+            previous = last
+            try start(previous)
             history.removeLast()
-        } else if current.recording.collectionID == nil, current.track > 0 {
-            try start(current.recording, track: current.track - 1)
+        } else if let current, current.recording.collectionID == nil, current.track > 0 {
+            previous = QueuedTrack(recording: current.recording, track: current.track - 1)
+            try start(previous)
         } else {
             return
         }
-        upcoming.insert(current, at: 0)
+        queue.goBack(from: current, to: previous)
     }
 }
 
@@ -201,20 +261,28 @@ final class LibraryPlayer {
 final class PlayerModel: ObservableObject {
     @Published private(set) var player = PlayerSnapshot()
     @Published private(set) var recordings: [Recording] = []
+    @Published private(set) var favoriteIDs: [TrackIdentity]
     @Published private(set) var catalog = LibraryCatalog()
     @Published private(set) var busy = true
     @Published private(set) var importing = false
     @Published var libraryMessage: String?
 
-    private let session = LibraryPlayer()
+    private let session: LibraryPlayer
+    private let preferences: ListeningPreferences
     private let media: SystemMedia
     private let library: MusicLibrary
     private let libraryQueue = DispatchQueue(label: "CirrusRetro.library", qos: .userInitiated)
 
     init(applicationSupport: URL = FileManager.default.urls(for: .applicationSupportDirectory,
-                                                             in: .userDomainMask)[0]) {
+                                                             in: .userDomainMask)[0],
+         defaults: UserDefaults = .standard) {
+        let preferences = ListeningPreferences(defaults: defaults)
+        self.preferences = preferences
+        favoriteIDs = preferences.favorites
+        session = LibraryPlayer(preferences: preferences)
         library = MusicLibrary(applicationSupport: applicationSupport)
         media = SystemMedia()
+        player = session.snapshot
         session.publish = { [weak self] snapshot in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -352,17 +420,28 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    func selectPackageTrack(collection id: String, track trackID: String, enqueue: Bool) {
-        guard !busy, let package = catalog.packages[id], let track = package.tracks[trackID],
-              let item = library.collections.recording(track.manifest, in: package.collection,
-                                                       inventory: package.inventory,
-                                                       album: track.soundtrack.manifest.title) else { return }
-        let index = track.manifest.playerIndex
+    func resolveTrack(_ id: TrackIdentity) -> (recording: Recording, track: Int)? {
+        catalog.resolveTrack(id, collections: library.collections)
+    }
+
+    func chooseTrack(_ id: TrackIdentity, enqueue: Bool) {
+        guard !busy, let (item, track) = resolveTrack(id) else { return }
         if enqueue {
-            self.enqueue(item, track: index)
+            self.enqueue(item, track: track)
         } else {
-            play(item, track: index)
+            play(item, track: track)
         }
+    }
+
+    func toggleFavorite(_ id: TrackIdentity) {
+        var updated = favoriteIDs
+        if let index = updated.firstIndex(of: id) {
+            updated.remove(at: index)
+        } else {
+            updated.append(id)
+        }
+        preferences.favorites = updated
+        favoriteIDs = updated
     }
 
     func remove(_ item: Recording) {
@@ -378,12 +457,15 @@ final class PlayerModel: ObservableObject {
         session.playback.queue.async { session.perform(action) }
     }
 
-    func play(_ item: Recording, track: Int) { perform { try $0.play(item, track: track) } }
-    func enqueue(_ item: Recording, track: Int) { perform { $0.enqueue(item, track: track) } }
+    private func play(_ item: Recording, track: Int) { perform { try $0.play(item, track: track) } }
+    private func enqueue(_ item: Recording, track: Int) { perform { $0.enqueue(item, track: track) } }
     func dequeue(_ id: QueuedTrack.ID) { perform { $0.dequeue(id) } }
-    func next() { perform { try $0.next() } }
-    func play() { perform { try $0.playback.play() } }
+    func next() { if !busy { perform { try $0.advance() } } }
+    func previous() { if !busy { perform { try $0.previous() } } }
+    func setShuffle(_ enabled: Bool) { perform { $0.setShuffle(enabled) } }
+    func setRepeatMode(_ mode: RepeatMode) { perform { $0.setRepeatMode(mode) } }
+    func play() { if !busy { perform { try $0.play() } } }
     func pause() { perform { $0.playback.pause() } }
     func stop() { perform { $0.playback.stop() } }
-    func select(_ track: Int) { perform { try $0.playback.select(track) } }
+    func select(_ track: Int) { if !busy { perform { try $0.select(track) } } }
 }

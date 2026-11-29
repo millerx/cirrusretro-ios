@@ -9,6 +9,99 @@ final class PlaybackTests: XCTestCase {
         return try MusicImport.read(url)
     }
 
+    func testDeterministicShuffleRetainsCanonicalPendingOrder() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let nsf = try library.add(fixture(), fileName: "pair.nsf").recording
+        let spc = try library.add(fixture(ext: "spc"), fileName: "pulse.spc").recording
+        let vgm = try library.add(fixture(ext: "vgm"), fileName: "pulse.vgm").recording
+        let a = QueuedTrack(recording: nsf, track: 0)
+        let b = QueuedTrack(recording: nsf, track: 1)
+        let c = QueuedTrack(recording: spc, track: 0)
+        let d = QueuedTrack(recording: vgm, track: 0)
+        let duplicate = QueuedTrack(recording: nsf, track: 1)
+        var queue = ListeningQueue { $0.lowerBound }
+        queue.begin(with: a)
+        [b, c, d].forEach { queue.append($0) }
+        queue.setShuffle(true)
+        XCTAssertEqual(queue.upcoming.map(\.id), [c.id, d.id, b.id])
+        XCTAssertEqual(queue.takeNext()?.id, c.id)
+        queue.didPlay(c)
+        queue.removeUpcoming(c.id) // An old swipe must not delete a consumed item from the cycle.
+        queue.removeUpcoming(d.id)
+        queue.append(duplicate)
+        queue.setShuffle(false)
+        XCTAssertEqual(queue.upcoming.map(\.id), [b.id, duplicate.id])
+        queue.begin(with: QueuedTrack(recording: nsf, track: 1))
+        // Manual selection defers queued copies of the selected track.
+        queue.append(d)
+        queue.setShuffle(true)
+        XCTAssertEqual(queue.upcoming.first?.id, d.id)
+        XCTAssertEqual(queue.takeNext()?.id, d.id)
+        queue.didPlay(d)
+        XCTAssertTrue(queue.upcoming.allSatisfy { $0.identity == b.identity })
+
+        queue.remove { $0.recording.id == nsf.id }
+        XCTAssertTrue(queue.upcoming.isEmpty)
+        XCTAssertEqual(queue.cycle.map(\.id), [d.id])
+        queue.restart(after: d)
+        XCTAssertEqual(queue.takeNext()?.id, d.id)
+        XCTAssertNil(queue.takeNext())
+
+        queue.begin(with: a)
+        [b, c, d].forEach { queue.append($0) }
+        queue.setShuffle(false)
+        queue.setShuffle(true)
+        let played = [c, d].compactMap { _ -> QueuedTrack? in
+            guard let next = queue.takeNext() else { return nil }
+            queue.didPlay(next)
+            return next
+        }
+        XCTAssertEqual(played.map(\.id), [c.id, d.id])
+        queue.goBack(from: d, to: c)
+        XCTAssertEqual(queue.upcoming.map(\.id), [d.id, b.id])
+        queue.setShuffle(false)
+        XCTAssertEqual(queue.upcoming.map(\.id), [b.id, d.id])
+    }
+
+    func testListeningPreferencesRestoreAndRecoverFromInvalidValues() throws {
+        let suite = "CirrusRetroTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ListeningPreferences(defaults: defaults)
+        XCTAssertFalse(preferences.shuffle)
+        XCTAssertEqual(preferences.repeatMode, .off)
+        XCTAssertTrue(preferences.favorites.isEmpty)
+        let ids: [TrackIdentity] = [
+            .package(collection: "first", track: "low"),
+            .package(collection: "second", track: "low"),
+            .imported(recording: "persistent-id", track: 1)
+        ]
+        let player = LibraryPlayer(preferences: preferences, randomIndex: { $0.lowerBound })
+        player.playback.queue.sync {
+            player.setShuffle(true)
+            player.setRepeatMode(.one)
+        }
+        preferences.favorites = ids + [ids[0]]
+
+        let reopened = ListeningPreferences(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let second = LibraryPlayer(preferences: reopened)
+        second.playback.queue.sync {
+            XCTAssertTrue(second.snapshot.shuffle)
+            XCTAssertEqual(second.snapshot.repeatMode, .one)
+            XCTAssertTrue(second.snapshot.upcoming.isEmpty)
+        }
+        XCTAssertEqual(reopened.favorites, ids)
+        reopened.favorites.removeFirst()
+        XCTAssertEqual(preferences.favorites, Array(ids.dropFirst()))
+        defaults.set("future-mode", forKey: "listening.repeat")
+        defaults.set(Data([0xff]), forKey: "listening.favorites")
+        XCTAssertEqual(reopened.repeatMode, .off)
+        XCTAssertTrue(reopened.favorites.isEmpty)
+        XCTAssertTrue(reopened.shuffle)
+    }
+
     func testTransportImportAndRecovery() throws {
         let player = Playback()
         try player.queue.sync {
@@ -535,6 +628,123 @@ final class PlaybackTests: XCTestCase {
             XCTAssertEqual(playback.state.transport, .stopped)
             XCTAssertEqual(playback.state.elapsed, 1)
             XCTAssertEqual(index, 4)
+        }
+    }
+
+    func testNaturalRepeatModesAndExplicitCommandsKeepTheCurrentOutput() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let bundle = Bundle(for: Self.self)
+        func timing(_ name: String) throws -> Recording {
+            let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: "vgm", subdirectory: "Timing"))
+            return try library.add(Data(contentsOf: url), fileName: "\(name).vgm").recording
+        }
+        let loop = try timing("loop-cue")
+        let finite = try timing("finite")
+        let rate = Int(CR_MUSIC_RATE)
+        let chunk = 4096
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(chunk)))
+        let outputs = (0..<9).map { _ in CRAudioOutput() }
+        for output in outputs {
+            try output.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: UInt32(chunk))
+        }
+        var starts = 0
+        let playback = Playback {
+            defer { starts += 1 }
+            // Reuse the last output if a regression starts too many graphs so assertions report the count.
+            return outputs[min(starts, outputs.count - 1)]
+        }
+        let player = LibraryPlayer(playback: playback, randomIndex: { $0.upperBound - 1 })
+        try playback.queue.sync {
+            defer { playback.shutdown() }
+
+            func finishCurrent() throws {
+                let current = outputs[starts - 1]
+                var frames = Int(try XCTUnwrap(playback.state.duration)) * rate
+                while frames > 0 {
+                    playback.tick()
+                    let count = min(frames, chunk)
+                    XCTAssertEqual(try current.engine.renderOffline(UInt32(count), to: buffer), .success)
+                    frames -= count
+                }
+                playback.tick()
+                playback.tick()
+            }
+
+            player.setRepeatMode(.one)
+            player.enqueue(finite, track: 0)
+            try player.play(loop, track: 0)
+            let queuedID = player.upcoming.first?.id
+            try finishCurrent()
+            XCTAssertEqual(starts, 2)
+            XCTAssertEqual(player.recording?.id, loop.id)
+            XCTAssertEqual(playback.state.duration, 8)
+            XCTAssertEqual(playback.state.elapsed, 0)
+            XCTAssertEqual(player.upcoming.first?.id, queuedID)
+            XCTAssertFalse(player.snapshot.hasPrevious)
+
+            XCTAssertEqual(SystemMedia.Command.next.run(on: player), .success)
+            XCTAssertEqual(player.recording?.id, finite.id)
+            XCTAssertEqual(SystemMedia.Command.previous.run(on: player), .success)
+            XCTAssertEqual(player.recording?.id, loop.id)
+            XCTAssertEqual(player.upcoming.first?.id, queuedID)
+            XCTAssertEqual(starts, 4)
+
+            player.setRepeatMode(.all)
+            try finishCurrent()
+            XCTAssertEqual(player.recording?.id, finite.id)
+            try finishCurrent()
+            XCTAssertEqual(player.recording?.id, loop.id)
+            XCTAssertEqual(starts, 6)
+            player.setShuffle(true)
+            XCTAssertEqual(starts, 6)
+            XCTAssertEqual(player.recording?.id, loop.id)
+            try finishCurrent()
+            XCTAssertEqual(player.recording?.id, finite.id)
+            try finishCurrent()
+            XCTAssertEqual(player.recording?.id, loop.id)
+            XCTAssertEqual(starts, 8)
+
+            player.setRepeatMode(.off)
+            player.setShuffle(false)
+            try finishCurrent()
+            XCTAssertEqual(player.recording?.id, finite.id)
+            try finishCurrent()
+            XCTAssertEqual(starts, 9)
+            XCTAssertEqual(playback.state.transport, .stopped)
+            XCTAssertEqual(playback.state.elapsed, 1)
+            XCTAssertTrue(player.upcoming.isEmpty)
+        }
+    }
+
+    func testRepeatAllNextWrapsBeforeImplicitSubsongNavigation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let first = try library.add(fixture(ext: "spc"), fileName: "start.spc").recording
+        let last = try library.add(fixture(), fileName: "pair.nsf").recording
+        let player = LibraryPlayer()
+        try player.playback.queue.sync {
+            defer { player.playback.shutdown() }
+            player.setRepeatMode(.all)
+            try player.play(first, track: 0)
+            player.enqueue(last, track: 0)
+            XCTAssertEqual(SystemMedia.Command.next.run(on: player), .success)
+            XCTAssertEqual(player.recording?.id, last.id)
+            XCTAssertEqual(player.playback.state.track, 0)
+            XCTAssertTrue(player.upcoming.isEmpty)
+            XCTAssertEqual(SystemMedia.Command.next.run(on: player), .success)
+            XCTAssertEqual(player.recording?.id, first.id)
+            XCTAssertEqual(player.upcoming.map(\.recording.id), [last.id])
+            XCTAssertEqual(player.upcoming.map(\.track), [0])
+
+            player.setRepeatMode(.one)
+            try player.advance()
+            try player.advance()
+            XCTAssertEqual(player.recording?.id, last.id)
+            XCTAssertEqual(player.playback.state.track, 1)
         }
     }
 

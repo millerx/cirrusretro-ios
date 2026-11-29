@@ -76,6 +76,7 @@ struct Recording: Identifiable {
 
     var packageHash: String? = nil
     var packageTitle: String? = nil
+    var packageTrackID: String? = nil
     var collectionID: String? = nil
     var generation: UUID? = nil
     var packageAlbum: String? = nil
