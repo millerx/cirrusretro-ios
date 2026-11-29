@@ -37,7 +37,9 @@ cp ios/Tests/Timing/unknown.nsf "$support/current.nsf"
 # The normal first-launch migration imports the fixture before UI navigation.
 scripts/install-media-ui-reference "$out" "$udid"
 status=0
-for test in testTrackOneControlsOnNotificationCenterCoverSheet testAVKitReferenceOnCoverSheet; do
+tests=(testFirstPullDownAfterStopThenReplay testFirstPullDownDuringPlayThenStopAndReplay
+       testTrackOneControlsOnNotificationCenterCoverSheet testAVKitReferenceOnCoverSheet)
+for test in "${tests[@]}"; do
   xcodebuild "${args[@]}" -resultBundlePath "$out/$test.xcresult" \
     "-only-testing:CirrusRetroUITests/SystemMediaUITests/$test" test-without-building || status=1
 done

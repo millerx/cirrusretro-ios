@@ -6,14 +6,7 @@ final class SystemMediaUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        app.launch()
-        let imports = app.buttons["Individual Imports"]
-        XCTAssertTrue(imports.waitForExistence(timeout: 10), app.debugDescription)
-        imports.tap()
-        let pair = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Pulse pair")).firstMatch
-        XCTAssertTrue(pair.waitForExistence(timeout: 5), app.debugDescription)
-        pair.tap()
-        app.buttons["Play Track 1"].tap()
+        playPulsePair(in: app)
         for cycle in 1...2 {
             // Pull Notification Center from the top left immediately after the tap.
             // Waiting for app transport or MediaSession arbitration hides this race.
@@ -48,6 +41,69 @@ final class SystemMediaUITests: XCTestCase {
                 app.buttons["Play"].tap()
             }
         }
+    }
+
+    @MainActor
+    func testFirstPullDownAfterStopThenReplay() {
+        checkReplay(firstPullWhilePlaying: false)
+    }
+
+    @MainActor
+    func testFirstPullDownDuringPlayThenStopAndReplay() {
+        checkReplay(firstPullWhilePlaying: true)
+    }
+
+    @MainActor
+    private func playPulsePair(in app: XCUIApplication) {
+        app.launch()
+        let imports = app.buttons["Individual Imports"]
+        XCTAssertTrue(imports.waitForExistence(timeout: 10), app.debugDescription)
+        imports.tap()
+        let pair = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Pulse pair")).firstMatch
+        XCTAssertTrue(pair.waitForExistence(timeout: 5), app.debugDescription)
+        pair.tap()
+        app.buttons["Play Track 1"].tap()
+    }
+
+    @MainActor
+    private func checkReplay(firstPullWhilePlaying: Bool) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let sheet = board.windows["SBCoverSheetWindow"]
+        let title = sheet.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Pulse pair", "Track 1")).firstMatch
+        var failures: [String] = []
+
+        func inspectSheet(after action: String, playing: Bool) {
+            drag(in: app, x: 0.15, from: 0.001, to: 0.85)
+            XCTAssertTrue(sheet.waitForExistence(timeout: 4), "Cover sheet did not open after " + action)
+            let matches: Bool
+            if playing {
+                matches = title.waitForExistence(timeout: 4) && sheet.frame.intersects(title.frame)
+                    && sheet.buttons["Pause"].isHittable
+            } else {
+                matches = title.waitForNonExistence(timeout: 4) && !sheet.buttons["Pause"].isHittable
+            }
+            let label = (firstPullWhilePlaying ? "Play first" : "Stop first") + " – " + action
+            print("Media observation: " + label + (matches ? " matched" : " FAILED"))
+            capture(label, board: board)
+            if !matches { failures.append(label) }
+        }
+
+        playPulsePair(in: app)
+        if firstPullWhilePlaying {
+            inspectSheet(after: "initial Play", playing: true)
+            drag(in: board, x: 0.5, from: 0.99, to: 0.18)
+        }
+        // Use the same uninterrupted app session; neither Pause nor Control Center
+        // participates in the reported reproduction.
+        app.buttons["Stop"].tap()
+        inspectSheet(after: "Stop", playing: false)
+        drag(in: board, x: 0.5, from: 0.99, to: 0.18)
+        app.buttons["Play"].tap()
+        inspectSheet(after: "replay", playing: true)
+        XCTAssertTrue(failures.isEmpty, failures.joined(separator: ", "))
     }
 
     @MainActor
