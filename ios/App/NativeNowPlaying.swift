@@ -16,7 +16,7 @@ protocol MediaPresentation: AnyObject {
 final class NativeNowPlaying: MediaPresentation {
     @Observable
     @MainActor
-    private final class Model: MediaSessionRepresentable {
+    fileprivate final class Model: MediaSessionRepresentable {
         let id = UUID().uuidString
         var content: (any MediaContentRepresentable)?
         var playbackSnapshot: MediaPlaybackSnapshot?
@@ -104,7 +104,7 @@ final class NativeNowPlaying: MediaPresentation {
         try await dispatch(id: id) { command.run(on: $0) }
     }
 
-    private func dispatch(id: UUID, action: @escaping (LibraryPlayer) -> MPRemoteCommandHandlerStatus) async throws {
+    private func dispatch(id: UUID, action: @escaping @Sendable (LibraryPlayer) -> MPRemoteCommandHandlerStatus) async throws {
         guard let player else { throw PlayerFailure("Playback session ended") }
         let success = await withCheckedContinuation { continuation in
             player.playback.queue.async {
