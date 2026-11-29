@@ -86,7 +86,7 @@ final class NativeNowPlaying: MediaPresentation {
         model?.playbackSnapshot = MediaPlaybackSnapshot(
             state: state.transport == .playing && !state.seeking ? .playing(rate: 1) : .paused,
             elapsedTime: state.elapsed, timestamp: date)
-        if retryAfterProgress, state.elapsed > 0, activation == nil {
+        if retryAfterProgress, state.elapsed > 0, activation == nil, UIApplication.shared.applicationState != .background {
             retryAfterProgress = false
             requestPrimary()
         }
@@ -103,6 +103,7 @@ final class NativeNowPlaying: MediaPresentation {
                     self?.activationID = nil
                 }
             }
+            var operation = "application"
             do {
                 try Task.checkCancellation()
                 if !session.isApplicationPrimary {
@@ -110,11 +111,12 @@ final class NativeNowPlaying: MediaPresentation {
                 }
                 try Task.checkCancellation()
                 guard self?.activationID == id, self?.transport == .playing,
-                      UIApplication.shared.applicationState == .active, !session.isSystemPrimary else { return }
+                      UIApplication.shared.applicationState != .background, !session.isSystemPrimary else { return }
+                operation = "system"
                 try await session.requestToBecomeSystemPrimary()
             } catch where !Task.isCancelled {
                 Logger(subsystem: "org.cirrusretro.player", category: "NowPlaying")
-                    .error("Could not make playback primary: \(String(describing: error), privacy: .public)")
+                    .error("Could not make playback primary (\(operation, privacy: .public), app state \(UIApplication.shared.applicationState.rawValue), eligible \(session.canBecomeApplicationPrimary), app primary \(session.isApplicationPrimary), system primary \(session.isSystemPrimary)): \(String(describing: error), privacy: .public)")
             } catch {}
         }
     }

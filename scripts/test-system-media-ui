@@ -26,9 +26,15 @@ support="$data/Library/Application Support"
 mkdir -p "$support"
 cp ios/Tests/Timing/unknown.nsf "$support/current.nsf"
 # The normal first-launch migration imports the fixture before UI navigation.
-if ! xcodebuild "${args[@]}" -resultBundlePath "$out/SystemMedia.xcresult" test-without-building; then
+scripts/install-media-ui-reference "$out" "$udid"
+status=0
+for test in testTrackOneControlsOnNotificationCenterCoverSheet testAVKitReferenceOnCoverSheet; do
+  xcodebuild "${args[@]}" -resultBundlePath "$out/$test.xcresult" \
+    "-only-testing:CirrusRetroUITests/SystemMediaUITests/$test" test-without-building || status=1
+done
+if (( status != 0 )); then
   mkdir -p "$out/evidence"
-  xcrun simctl spawn "$udid" log show --last 5m --style compact --info \
+  xcrun simctl spawn "$udid" log show --last 10m --style compact --info \
     --predicate 'process == "CirrusRetro" OR (process IN {"mediaremoted", "SpringBoard"} AND (category CONTAINS[c] "NowPlaying" OR subsystem CONTAINS[c] "mediaremote" OR eventMessage CONTAINS[c] "cirrusretro"))' \
     > "$out/evidence/media.log" || true
   exit 1

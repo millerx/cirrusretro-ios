@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Install a simulator-only AVKit reference that shares no playback code with Cirrus.
+set -euo pipefail
+out=$1
+udid=$2
+app="$out/Reference.app"
+mkdir -p "$app"
+python3 - "$app" <<'PY'
+import math, pathlib, plistlib, struct, sys, wave
+app = pathlib.Path(sys.argv[1])
+with (app / "Info.plist").open("wb") as info:
+    plistlib.dump(dict(CFBundleExecutable="Reference", CFBundleIdentifier="org.cirrusretro.test.mediareference",
+                       CFBundleName="Media Reference", CFBundleVersion="1", CFBundlePackageType="APPL",
+                       CFBundleShortVersionString="1.0", MinimumOSVersion="26.0", UIDeviceFamily=[1],
+                       UIApplicationSceneManifest=dict(UIApplicationSupportsMultipleScenes=False),
+                       UIBackgroundModes=["audio"], UILaunchScreen={}), info)
+with wave.open(str(app / "Reference tone.wav"), "wb") as tone:
+    tone.setparams((1, 2, 22050, 0, "NONE", ""))
+    second = b"".join(struct.pack("<h", round(3000 * math.sin(2 * math.pi * 330 * i / 22050))) for i in range(22050))
+    tone.writeframes(second * 90)
+PY
+xcrun --sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios26.0-simulator \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" ios/UITests/Reference/Player.swift -o "$app/Reference"
+codesign --force --sign - "$app"
+xcrun simctl install "$udid" "$app"

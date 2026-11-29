@@ -18,23 +18,48 @@ final class SystemMediaUITests: XCTestCase {
             // Pull Notification Center from the top left immediately after the tap.
             // Waiting for app transport or MediaSession arbitration hides this race.
             drag(in: app, x: 0.15, from: 0.001, to: 0.85)
-            let title = board.descendants(matching: .any).matching(
-                NSPredicate(format: "label CONTAINS[c] %@", "Pulse pair")).firstMatch
-            let pause = board.buttons["Pause"]
+            let sheet = board.windows["SBCoverSheetWindow"]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 4), "The pull-down did not open the cover sheet")
+            let title = sheet.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Pulse pair", "Track 1")).firstMatch
+            let pause = sheet.buttons["Pause"]
             let foundTitle = title.waitForExistence(timeout: 4)
             capture("Pull-down after Play \(cycle)", board: board)
-            XCTAssertTrue(foundTitle && title.isHittable, "Pulse pair is missing from the pulled-down system UI")
+            XCTAssertTrue(foundTitle && !title.frame.isEmpty && sheet.frame.intersects(title.frame), "Pulse pair is missing from the pulled-down system UI")
             XCTAssertTrue(pause.exists && pause.isHittable, "No usable Pause button on the system media card")
             pause.tap()
-            XCTAssertTrue(board.buttons["Play"].waitForExistence(timeout: 4))
+            XCTAssertTrue(sheet.buttons["Play"].waitForExistence(timeout: 4))
             drag(in: board, x: 0.5, from: 0.99, to: 0.18)
             app.activate()
             XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 5), "System Pause did not reach the app")
-            app.buttons["Stop"].tap()
+            let stop = app.buttons["Stop"]
+            XCTAssertTrue(stop.isEnabled, "The player stopped instead of pausing")
+            stop.tap()
             if cycle == 1 {
+                drag(in: app, x: 0.15, from: 0.001, to: 0.85)
+                XCTAssertTrue(sheet.waitForExistence(timeout: 4))
+                XCTAssertTrue(title.waitForNonExistence(timeout: 4), "Pulse pair remained on the cover sheet after Stop")
+                capture("Pull-down after Stop", board: board)
+                drag(in: board, x: 0.5, from: 0.99, to: 0.18)
+                app.activate()
                 app.buttons["Play"].tap()
             }
         }
+    }
+
+    @MainActor
+    func testAVKitReferenceOnCoverSheet() throws {
+        // Run independently after the cold-start case on the same simulator.
+        let reference = XCUIApplication(bundleIdentifier: "org.cirrusretro.test.mediareference")
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        reference.launch()
+        defer { reference.terminate() }
+        drag(in: reference, x: 0.15, from: 0.001, to: 0.85)
+        let sheet = board.windows["SBCoverSheetWindow"]
+        let pause = sheet.buttons["Pause"]
+        let appeared = pause.waitForExistence(timeout: 5)
+        capture("AVKit reference pull-down", board: board)
+        XCTAssertTrue(appeared && pause.isHittable, "The reference AVKit player also lacks system controls")
     }
 
     @MainActor

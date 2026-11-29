@@ -21,9 +21,10 @@ jobs:
       - name: Export system-screen evidence
         if: always() && !cancelled()
         run: |
-          if [[ -d "$RUNNER_TEMP/media-ui/SystemMedia.xcresult" ]]; then
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/media-ui/SystemMedia.xcresult" --output-path "$RUNNER_TEMP/media-ui/evidence"
-          fi
+          for result in "$RUNNER_TEMP"/media-ui/*.xcresult; do
+            [[ -d "$result" ]] || continue
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/media-ui/evidence/$(basename "$result" .xcresult)"
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && !cancelled()
         with:
