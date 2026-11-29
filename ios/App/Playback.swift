@@ -251,7 +251,7 @@ final class Playback {
         do {
             beforeActivation?()
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback)
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
             try session.setActive(true)
             sessionActive = true
             let audio: CRAudioOutput

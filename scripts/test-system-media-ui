@@ -29,7 +29,7 @@ cp ios/Tests/Timing/unknown.nsf "$support/current.nsf"
 if ! xcodebuild "${args[@]}" -resultBundlePath "$out/SystemMedia.xcresult" test-without-building; then
   mkdir -p "$out/evidence"
   xcrun simctl spawn "$udid" log show --last 5m --style compact --info \
-    --predicate 'process == "CirrusRetro" OR (process == "mediaremoted" AND eventMessage CONTAINS[c] "cirrusretro")' \
+    --predicate 'process == "CirrusRetro" OR (process IN {"mediaremoted", "SpringBoard"} AND (category CONTAINS[c] "NowPlaying" OR subsystem CONTAINS[c] "mediaremote" OR eventMessage CONTAINS[c] "cirrusretro"))' \
     > "$out/evidence/media.log" || true
   exit 1
 fi
