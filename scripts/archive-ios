@@ -36,6 +36,15 @@ minimum_os=$(plutil -extract MinimumOSVersion raw "$plist")
 [[ "$minimum_os" == 26.0 ]]
 
 executable=$(plutil -extract CFBundleExecutable raw "$plist")
+# iOS 26 uses MediaPlayer. dyld must allow the iOS 27 NowPlaying image to be absent.
+if ! xcrun otool -l "$app/$executable" | awk '
+  $1 == "cmd" { cmd = $2 }
+  $1 == "name" && $2 ~ /\/NowPlaying.framework\/NowPlaying$/ { weak = (cmd == "LC_LOAD_WEAK_DYLIB") }
+  END { exit !weak }
+'; then
+  echo "Expected NowPlaying to be weak-linked for iOS 26" >&2
+  exit 1
+fi
 build_version=$(xcrun vtool -show-build "$app/$executable")
 binary_platform=$(awk '$1 == "platform" {print $2}' <<< "$build_version")
 binary_minimum_os=$(awk '$1 == "minos" {print $2}' <<< "$build_version")

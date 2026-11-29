@@ -321,8 +321,7 @@ private struct LibraryTrackRow: View {
         switch transport {
         case .playing: "speaker.wave.2"
         case .paused: "pause.circle"
-        case .stopped: "checkmark.circle"
-        case nil: "play"
+        case .stopped, nil: "play"
         }
     }
 

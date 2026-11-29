@@ -1,0 +1,117 @@
+import MediaPlayer
+import NowPlaying
+import Observation
+import OSLog
+import UIKit
+
+@MainActor
+protocol MediaPresentation: AnyObject {
+    var isSystemPrimary: Bool { get }
+    func update(_ snapshot: PlayerSnapshot, at date: Date)
+    func progress(_ state: PlaybackState, at date: Date)
+}
+
+@available(iOS 27.0, *)
+@MainActor
+final class NativeNowPlaying: MediaPresentation {
+    @Observable
+    @MainActor
+    private final class Model: MediaSessionRepresentable {
+        let id = UUID().uuidString
+        var content: (any MediaContentRepresentable)?
+        var playbackSnapshot: MediaPlaybackSnapshot?
+        var commands: [MediaCommand] = []
+    }
+
+    private weak var player: LibraryPlayer?
+    private var model: Model?
+    private var session: MediaSession<Model>?
+    private var activation: Task<Void, Never>?
+    private var itemID: UUID?
+    private var transport = PlaybackState.Transport.stopped
+    var isSystemPrimary: Bool { session?.isSystemPrimary == true }
+
+    init(player: LibraryPlayer) { self.player = player }
+
+    func update(_ snapshot: PlayerSnapshot, at date: Date) {
+        let state = snapshot.playback
+        guard state.transport != .stopped, let recording = snapshot.recording, let duration = state.duration else {
+            activation?.cancel()
+            activation = nil
+            model?.content = nil
+            model?.commands = []
+            model?.playbackSnapshot = nil
+            session = nil
+            model = nil
+            itemID = nil
+            transport = .stopped
+            return
+        }
+        let newItem = itemID != state.playbackID
+        let beganPlaying = transport != .playing && state.transport == .playing
+        let model = self.model ?? Model()
+        self.model = model
+        if newItem {
+            model.content = MusicContent(id: state.playbackID.uuidString,
+                                         songTitle: snapshot.mediaTitle, artistName: state.artist,
+                                         albumName: recording.packageAlbum ?? "", type: .audio,
+                                         duration: .finite(duration), artwork: nil)
+        }
+        itemID = state.playbackID
+        transport = state.transport
+        progress(state, at: date)
+        let id = state.playbackID
+        model.commands = [
+            .play { [weak self] in try await self?.run(.play, id: id) }.enabled(SystemMedia.Command.play.enabled(in: snapshot)),
+            .pause { [weak self] in try await self?.run(.pause, id: id) }.enabled(SystemMedia.Command.pause.enabled(in: snapshot)),
+            .togglePlayPause { [weak self] in try await self?.run(.toggle, id: id) },
+            .next { [weak self] in try await self?.run(.next, id: id) }.enabled(snapshot.canAdvance),
+            .previous { [weak self] in try await self?.run(.previous, id: id) }.enabled(snapshot.canGoBack),
+            .seekToPosition { [weak self] time in
+                try await self?.dispatch(id: id) { SystemMedia.changePosition(time, playbackID: id, on: $0) }
+            }
+        ]
+        if session == nil { session = MediaSession(model) }
+        if newItem || beganPlaying { requestPrimary() }
+    }
+
+    func progress(_ state: PlaybackState, at date: Date) {
+        guard state.playbackID == itemID else { return }
+        model?.playbackSnapshot = MediaPlaybackSnapshot(
+            state: state.transport == .playing && !state.seeking ? .playing(rate: 1) : .paused,
+            elapsedTime: state.elapsed, timestamp: date)
+    }
+
+    func requestPrimary() {
+        guard let session, transport == .playing, !session.isSystemPrimary, activation == nil else { return }
+        activation = Task { [weak self] in
+            defer { if self?.session === session { self?.activation = nil } }
+            do {
+                try Task.checkCancellation()
+                try await session.requestToBecomeApplicationPrimary()
+                try Task.checkCancellation()
+                if UIApplication.shared.applicationState != .background && !session.isSystemPrimary {
+                    try await session.requestToBecomeSystemPrimary()
+                }
+            } catch where !Task.isCancelled {
+                Logger(subsystem: "org.cirrusretro.player", category: "NowPlaying")
+                    .error("Could not make playback primary: \(error.localizedDescription, privacy: .public)")
+            } catch {}
+        }
+    }
+
+    private func run(_ command: SystemMedia.Command, id: UUID) async throws {
+        try await dispatch(id: id) { command.run(on: $0) }
+    }
+
+    private func dispatch(id: UUID, action: @escaping (LibraryPlayer) -> MPRemoteCommandHandlerStatus) async throws {
+        guard let player else { throw PlayerFailure("Playback session ended") }
+        let success = await withCheckedContinuation { continuation in
+            player.playback.queue.async {
+                let current = player.playback.state.playbackID == id
+                continuation.resume(returning: current && action(player) == .success)
+            }
+        }
+        if !success { throw PlayerFailure("Playback command unavailable") }
+    }
+}

@@ -1,5 +1,6 @@
 import AVFAudio
 import MediaPlayer
+import UIKit
 
 // Commands and AVAudioSession events run on the same worker as app actions and
 // natural track completion. Media publication precedes the asynchronous UI update.
@@ -104,7 +105,33 @@ final class SystemMedia {
         }
     }
 
+    @MainActor private(set) var presentation: MediaPresentation?
+
+    @MainActor
     func connect(to player: LibraryPlayer) {
+        observeAudio(for: player)
+        if #available(iOS 27.0, *) {
+            let native = NativeNowPlaying(player: player)
+            presentation = native
+            player.presentMedia = { snapshot in
+                let date = Date()
+                DispatchQueue.main.async { native.update(snapshot, at: date) }
+            }
+            player.presentProgress = { state, _ in
+                let date = Date()
+                DispatchQueue.main.async { native.progress(state, at: date) }
+            }
+            observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                                                      object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { native.requestPrimary() }
+            })
+        } else {
+            connectLegacyCommands(to: player)
+        }
+    }
+
+    func connectLegacyCommands(to player: LibraryPlayer) {
+        installCommands(on: player)
         player.playback.beforeActivation = { [weak self, weak player] in
             if let player { self?.installCommands(on: player) }
         }
@@ -118,6 +145,9 @@ final class SystemMedia {
         player.presentProgress = { state, recording in
             MPNowPlayingInfoCenter.default().nowPlayingInfo = Self.info(for: state, recording: recording)
         }
+    }
+
+    private func observeAudio(for player: LibraryPlayer) {
         let notifications = NotificationCenter.default
         let audioSession = AVAudioSession.sharedInstance()
         observers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification,

@@ -177,7 +177,7 @@ final class PlaybackTests: XCTestCase {
         snapshot.playback.transport = .paused
         XCTAssertNotEqual(snapshot.transport(recordingID: recording.id, track: track, generation: nil), .playing)
         snapshot.playback.transport = .stopped
-        XCTAssertNotEqual(snapshot.transport(recordingID: recording.id, track: track, generation: nil), .playing)
+        XCTAssertNil(snapshot.transport(recordingID: recording.id, track: track, generation: nil))
     }
 
     func testLibraryMigratesEachLegacyFormatAndSurvivesReopening() throws {
@@ -354,6 +354,48 @@ final class PlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testIndividualImportOwnsSystemNowPlayingOnFirstPlayAndReplay() async throws {
+        guard #available(iOS 27.0, *) else { throw XCTSkip("Explicit system primacy requires iOS 27") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let pair = try library.add(fixture(), fileName: "Pulse pair.nsf").recording
+        let model = PlayerModel(applicationSupport: root)
+        defer { model.stop() }
+        func waitFor(_ description: String, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition() && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertTrue(condition(), description)
+        }
+        try await waitFor("Individual Imports loaded") { !model.busy && !model.recordings.isEmpty }
+        let track = TrackIdentity.imported(recording: pair.id, track: 0)
+        for _ in 0..<2 {
+            model.chooseTrack(track, enqueue: false)
+            try await waitFor("Pulse pair Track 1 is the primary system player") {
+                model.media.presentation?.isSystemPrimary == true &&
+                model.player.transport(recordingID: pair.id, track: 0, generation: nil) == .playing
+            }
+            XCTAssertEqual(model.player.mediaTitle, "Pulse pair · Track 1")
+            model.pause()
+            try await waitFor("Pause reaches the library") {
+                model.player.transport(recordingID: pair.id, track: 0, generation: nil) == .paused
+            }
+            model.play()
+            try await waitFor("Resume reaches the library and system") {
+                model.player.playback.transport == .playing && model.media.presentation?.isSystemPrimary == true
+            }
+            model.stop()
+            try await waitFor("Stop clears both system ownership and the library indicator") {
+                model.player.playback.transport == .stopped &&
+                model.player.transport(recordingID: pair.id, track: 0, generation: nil) == nil &&
+                model.media.presentation?.isSystemPrimary == false
+            }
+        }
+    }
+
+    @MainActor
     func testNowPlayingTransportIsRegisteredBeforePlayback() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -361,7 +403,7 @@ final class PlaybackTests: XCTestCase {
         let item = try library.add(fixture(), fileName: "pair.nsf").recording
         let player = LibraryPlayer()
         let media = SystemMedia()
-        media.connect(to: player)
+        media.connectLegacyCommands(to: player)
         defer { player.playback.queue.sync { player.playback.shutdown() } }
         let commands = MPRemoteCommandCenter.shared()
         let info = MPNowPlayingInfoCenter.default()
@@ -479,7 +521,7 @@ final class PlaybackTests: XCTestCase {
         let short = try library.add(fixture(ext: "vgm"), fileName: "short.vgm").recording
         let player = LibraryPlayer()
         let media = SystemMedia()
-        media.connect(to: player)
+        media.connectLegacyCommands(to: player)
         defer { player.playback.queue.sync { player.playback.shutdown() } }
         let advanced = expectation(description: "automatic background transition published")
         let info = MPNowPlayingInfoCenter.default()

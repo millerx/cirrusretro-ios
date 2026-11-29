@@ -17,12 +17,20 @@ struct PlayerSnapshot {
     var repeatMode = RepeatMode.off
     var canRepeatQueue = false
 
+    var mediaTitle: String {
+        guard let recording else { return "" }
+        if recording.collectionID == nil && playback.count > 1 {
+            return "\(recording.title) · Track \(playback.track + 1)"
+        }
+        return recording.title
+    }
+
     var canAdvance: Bool { !upcoming.isEmpty || canRepeatQueue || (recording?.collectionID == nil && playback.track + 1 < playback.count) }
     var canGoBack: Bool { hasPrevious || (recording?.collectionID == nil && playback.track > 0) }
 
     func transport(recordingID: Recording.ID, track: Int, generation: UUID?) -> PlaybackState.Transport? {
         guard let recording, recording.id == recordingID, recording.generation == generation,
-              playback.track == track else { return nil }
+              playback.track == track, playback.transport != .stopped else { return nil }
         return playback.transport
     }
 }
@@ -278,7 +286,7 @@ final class PlayerModel: ObservableObject {
 
     private let session: LibraryPlayer
     private let preferences: ListeningPreferences
-    private let media: SystemMedia
+    let media: SystemMedia
     private let library: MusicLibrary
     private let libraryQueue = DispatchQueue(label: "CirrusRetro.library", qos: .userInitiated)
 
@@ -301,7 +309,10 @@ final class PlayerModel: ObservableObject {
         session.progress = { [weak self] state in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.player.playback = state
+                guard self.player.playback.playbackID == state.playbackID,
+                      self.player.playback.transport == state.transport else { return }
+                self.player.playback.elapsed = state.elapsed
+                self.player.playback.seeking = state.seeking
             }
         }
         media.connect(to: session)
