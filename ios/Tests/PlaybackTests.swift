@@ -353,6 +353,15 @@ final class PlaybackTests: XCTestCase {
         }
     }
 
+    func testPlaybackReportRetainsTheLast128EventsInOrder() {
+        let trace = PlaybackDiagnostics()
+        for number in 0..<140 { trace.record("event \(number)") }
+        let lines = trace.report.components(separatedBy: "\n")
+        XCTAssertEqual(lines.count, 129)
+        XCTAssertTrue(lines[1].hasSuffix("event 12"))
+        XCTAssertTrue(lines.last?.hasSuffix("event 139") == true)
+    }
+
     @MainActor
     func testStopAndReplayOrderOutstandingPrimaryRequests() async {
         let requests = MediaPrimaryRequests()
@@ -448,6 +457,13 @@ final class PlaybackTests: XCTestCase {
                 model.media.presentation?.isSystemPrimary == false
             }
         }
+
+        let report = model.media.playbackReport()
+        for event in ["audio activated", "engine started", "published playback", "primary request submitted",
+                      "retiring session", "audio deactivated", "report copied transport=Stopped"] {
+            XCTAssertTrue(report.localizedCaseInsensitiveContains(event), event)
+        }
+        XCTAssertFalse(report.contains("Pulse pair"))
 
         model.chooseTrack(track, enqueue: false)
         try await waitFor("Third playback acquired") { model.media.presentation?.isSystemPrimary == true }

@@ -38,7 +38,7 @@ cp ios/Tests/Timing/unknown.nsf "$support/current.nsf"
 scripts/install-media-ui-reference "$out" "$udid"
 status=0
 tests=(testFirstPullDownAfterStopThenReplay testFirstPullDownDuringPlayThenStopAndReplay
-       testTrackOneControlsOnNotificationCenterCoverSheet testAVKitReferenceOnCoverSheet)
+       testReplayWithoutVisitingSheetWhileStopped testTrackOneControlsOnNotificationCenterCoverSheet testAVKitReferenceOnCoverSheet)
 for test in "${tests[@]}"; do
   xcodebuild "${args[@]}" -resultBundlePath "$out/$test.xcresult" \
     "-only-testing:CirrusRetroUITests/SystemMediaUITests/$test" test-without-building || status=1

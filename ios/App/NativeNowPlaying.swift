@@ -58,19 +58,34 @@ final class NativeNowPlaying: MediaPresentation {
     private var model: Model?
     private var session: MediaSession<Model>?
     private let primaryRequests = MediaPrimaryRequests()
+    private let diagnostics: PlaybackDiagnostics
+    private var lastPrimaryStatus: Bool?
+    private var loggedAudioProgress = false
     private var itemID: UUID?
     private var transport = PlaybackState.Transport.stopped
     var isSystemPrimary: Bool { session?.isSystemPrimary == true }
 
-    init(player: LibraryPlayer) { self.player = player }
+    init(player: LibraryPlayer, diagnostics: PlaybackDiagnostics) {
+        self.player = player
+        self.diagnostics = diagnostics
+    }
+
+    func recordState(_ event: String) {
+        let identity = model.map { String($0.id.prefix(8)) } ?? "none"
+        let item = itemID.map { String($0.uuidString.prefix(8)) } ?? "none"
+        let ownership = session.map { "eligible=\($0.canBecomeApplicationPrimary) appPrimary=\($0.isApplicationPrimary) systemPrimary=\($0.isSystemPrimary)" } ?? ""
+        diagnostics.record("\(event) transport=\(transport.rawValue) session=\(identity) item=\(item) appState=\(UIApplication.shared.applicationState.rawValue) \(ownership)")
+    }
 
     func update(_ snapshot: PlayerSnapshot, at date: Date) {
         let state = snapshot.playback
         guard state.transport != .stopped, let recording = snapshot.recording, let duration = state.duration else {
+            if session != nil { recordState("retiring session") }
             primaryRequests.cancel()
             model?.content = nil
             model?.commands = []
             model?.playbackSnapshot = nil
+            lastPrimaryStatus = nil
             session = nil
             model = nil
             itemID = nil
@@ -89,6 +104,7 @@ final class NativeNowPlaying: MediaPresentation {
         }
         itemID = state.playbackID
         transport = state.transport
+        if newItem || beganPlaying { loggedAudioProgress = false }
         if transport == .paused { primaryRequests.cancel() }
         progress(state, at: date)
         let id = state.playbackID
@@ -103,11 +119,22 @@ final class NativeNowPlaying: MediaPresentation {
             }
         ]
         if session == nil { session = MediaSession(model) }
-        if newItem || beganPlaying { requestPrimary(playbackStarted: true) }
+        if newItem || beganPlaying {
+            recordState("published playback")
+            requestPrimary(playbackStarted: true)
+        }
     }
 
     func progress(_ state: PlaybackState, at date: Date) {
         guard state.playbackID == itemID else { return }
+        if let primary = session?.isSystemPrimary, primary != lastPrimaryStatus {
+            lastPrimaryStatus = primary
+            recordState("observed primary status")
+        }
+        if !loggedAudioProgress, state.transport == .playing, !state.seeking, state.elapsed >= 1 {
+            loggedAudioProgress = true
+            recordState("elapsed \(Int(state.elapsed))s")
+        }
         model?.playbackSnapshot = MediaPlaybackSnapshot(
             state: state.transport == .playing && !state.seeking ? .playing(rate: 1) : .paused,
             elapsedTime: state.elapsed, timestamp: date)
@@ -117,21 +144,33 @@ final class NativeNowPlaying: MediaPresentation {
         guard let session, transport == .playing else { return }
         // Replay explicitly presents the new session. The framework can report
         // primary ownership before the Lock Screen has adopted that session.
+        let identity = model.map { String($0.id.prefix(8)) } ?? "none"
+        recordState("primary request submitted")
         primaryRequests.submit(playbackStarted: playbackStarted) { [weak self, weak session] start in
             guard let self, let session, self.session === session, self.transport == .playing,
                   start || !session.isSystemPrimary else { return }
+            self.recordState("primary request began")
+            var operation = "system"
             do {
                 if UIApplication.shared.applicationState == .background {
+                    operation = "application"
                     try await session.requestToBecomeApplicationPrimary()
+                    self.recordState("application primary returned for \(identity)")
                     try Task.checkCancellation()
                     guard self.session === session, self.transport == .playing,
                           UIApplication.shared.applicationState == .active else { return }
                 }
+                operation = "system"
                 try await session.requestToBecomeSystemPrimary()
+                self.recordState("system primary returned for \(identity) cancelled=\(Task.isCancelled)")
             } catch where !Task.isCancelled {
+                let failure = error as NSError
+                self.recordState("\(operation) primary request failed for \(identity) \(failure.domain) \(failure.code)")
                 Logger(subsystem: "org.cirrusretro.player", category: "NowPlaying")
                     .error("Could not make playback primary: \(String(describing: error), privacy: .public)")
-            } catch {}
+            } catch {
+                self.recordState("cancelled primary request returned for \(identity)")
+            }
         }
     }
 

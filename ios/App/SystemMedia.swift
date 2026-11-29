@@ -2,6 +2,29 @@ import AVFAudio
 import MediaPlayer
 import UIKit
 
+// Recent events from the playback worker and main actor. No render callback
+// writes here. The report stays in memory until the user copies it.
+final class PlaybackDiagnostics {
+    private let lock = NSLock()
+    private let start = ProcessInfo.processInfo.systemUptime
+    private var events: [String] = []
+
+    func record(_ event: String) {
+        lock.withLock {
+            if events.count == 128 { events.removeFirst() }
+            let seconds = ProcessInfo.processInfo.systemUptime - start
+            events.append(String(format: "+%.3fs ", seconds) + event)
+        }
+    }
+
+    var report: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let header = "Cirrus Retro \(version) (\(build)), \(ProcessInfo.processInfo.operatingSystemVersionString)"
+        return lock.withLock { ([header] + events).joined(separator: "\n") }
+    }
+}
+
 // Commands and AVAudioSession events run on the same worker as app actions and
 // natural track completion. Media publication precedes the asynchronous UI update.
 final class SystemMedia {
@@ -105,13 +128,23 @@ final class SystemMedia {
         }
     }
 
+    let diagnostics = PlaybackDiagnostics()
     @MainActor private(set) var presentation: MediaPresentation?
 
     @MainActor
+    func playbackReport() -> String {
+        if #available(iOS 27.0, *) {
+            (presentation as? NativeNowPlaying)?.recordState("report copied")
+        }
+        return diagnostics.report
+    }
+
+    @MainActor
     func connect(to player: LibraryPlayer) {
+        player.playback.reportAudio = { [diagnostics] in diagnostics.record($0) }
         observeAudio(for: player)
         if #available(iOS 27.0, *) {
-            let native = NativeNowPlaying(player: player)
+            let native = NativeNowPlaying(player: player, diagnostics: diagnostics)
             presentation = native
             player.presentMedia = { snapshot in
                 let date = Date()
@@ -121,10 +154,15 @@ final class SystemMedia {
                 let date = Date()
                 DispatchQueue.main.async { native.progress(state, at: date) }
             }
-            observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
-                                                                      object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { native.requestPrimary() }
-            })
+            for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                         UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                    MainActor.assumeIsolated {
+                        native.recordState(name.rawValue)
+                        if name == UIApplication.didBecomeActiveNotification { native.requestPrimary() }
+                    }
+                })
+            }
         } else {
             connectLegacyCommands(to: player)
         }

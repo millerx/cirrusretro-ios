@@ -56,6 +56,7 @@ final class Playback {
     private var baseFrame = 0
     private var seekTarget: UInt32?
     private var seekWorkScheduled = false
+    var reportAudio: ((String) -> Void)?
     var beforeActivation: (() -> Void)?
     var beforeDeactivation: (() -> Void)?
     private var publishedSecond = 0
@@ -126,7 +127,13 @@ final class Playback {
         guard output == nil else { return }
         beforeDeactivation?()
         guard sessionActive else { return }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            reportAudio?("audio deactivated")
+        } catch {
+            let error = error as NSError
+            reportAudio?("audio deactivation failed \(error.domain) \(error.code)")
+        }
         sessionActive = false
     }
 
@@ -158,6 +165,7 @@ final class Playback {
     }
 
     func interruptionBegan() {
+        reportAudio?("audio interruption began")
         if transportState.transport == .playing {
             pause()
             resumeAfterInterruption = true
@@ -166,6 +174,7 @@ final class Playback {
     }
 
     func interruptionEnded(shouldResume: Bool) throws {
+        reportAudio?("audio interruption ended shouldResume=\(shouldResume)")
         let resume = shouldResume && resumeAfterInterruption
         resumeAfterInterruption = false
         if resume { try play() }
@@ -182,6 +191,7 @@ final class Playback {
     }
 
     func routeChanged(_ reason: AVAudioSession.RouteChangeReason) throws {
+        reportAudio?("audio route change \(reason.rawValue)")
         switch reason {
         case .oldDeviceUnavailable, .noSuitableRouteForCategory: pause()
         case .newDeviceAvailable, .routeConfigurationChange, .override: try recoverConfiguration()
@@ -254,6 +264,7 @@ final class Playback {
             try session.setCategory(.playback)
             try session.setActive(true)
             sessionActive = true
+            reportAudio?("audio activated \(session.category.rawValue) \(session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))")
             let audio: CRAudioOutput
             if let output {
                 audio = output // Resume with buffered frames and guest position intact.
@@ -267,6 +278,8 @@ final class Playback {
             }
             try start(audio)
         } catch {
+            let failure = error as NSError
+            reportAudio?("audio startup failed \(failure.domain) \(failure.code)")
             if transportState.transport != .paused { stop() }
             throw error
         }
@@ -274,6 +287,7 @@ final class Playback {
 
     private func start(_ audio: CRAudioOutput) throws {
         try audio.engine.start()
+        reportAudio?("engine started item \(transportState.playbackID.uuidString.prefix(8))")
         playedThroughExternalOutput = externalOutput
         hasPlayedSelection = true
         transportState.transport = .playing

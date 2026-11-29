@@ -54,6 +54,11 @@ final class SystemMediaUITests: XCTestCase {
     }
 
     @MainActor
+    func testReplayWithoutVisitingSheetWhileStopped() {
+        checkReplay(firstPullWhilePlaying: true, inspectWhileStopped: false)
+    }
+
+    @MainActor
     private func playPulsePair(in app: XCUIApplication) {
         app.launch()
         let imports = app.buttons["Individual Imports"]
@@ -66,7 +71,7 @@ final class SystemMediaUITests: XCTestCase {
     }
 
     @MainActor
-    private func checkReplay(firstPullWhilePlaying: Bool) {
+    private func checkReplay(firstPullWhilePlaying: Bool, inspectWhileStopped: Bool = true) {
         continueAfterFailure = false
         let app = XCUIApplication()
         let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -100,8 +105,10 @@ final class SystemMediaUITests: XCTestCase {
         // Use the same uninterrupted app session; neither Pause nor Control Center
         // participates in the reported reproduction.
         app.buttons["Stop"].tap()
-        inspectSheet(after: "Stop", playing: false)
-        drag(in: board, x: 0.5, from: 0.99, to: 0.18)
+        if inspectWhileStopped {
+            inspectSheet(after: "Stop", playing: false)
+            drag(in: board, x: 0.5, from: 0.99, to: 0.18)
+        }
         app.buttons["Play"].tap()
         inspectSheet(after: "replay", playing: true)
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: ", "))

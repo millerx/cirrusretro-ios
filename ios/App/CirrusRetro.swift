@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @main
@@ -462,6 +463,13 @@ private struct NowPlayingView: View {
                         LabeledContent("Subsong", value: String(playback.track + 1))
                     }
                     LabeledContent("Status", value: playback.transport.rawValue)
+                        .contextMenu {
+                            Button("Copy Playback Report") {
+                                UIPasteboard.general.setItems(
+                                    [[UTType.utf8PlainText.identifier: model.media.playbackReport()]],
+                                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
+                            }
+                        }
                     if let duration = playback.duration {
                         PlaybackScrubber(playback: playback, duration: duration, commit: model.seek)
                             .id(playback.playbackID)
