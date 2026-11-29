@@ -378,11 +378,13 @@ final class PlaybackTests: XCTestCase {
                 model.player.transport(recordingID: pair.id, track: 0, generation: nil) == .playing
             }
             XCTAssertEqual(model.player.mediaTitle, "Pulse pair · Track 1")
-            model.pause()
+            let native = try XCTUnwrap(model.media.presentation as? NativeNowPlaying)
+            let id = model.player.playback.playbackID
+            try await native.run(.pause, id: id)
             try await waitFor("Pause reaches the library") {
                 model.player.transport(recordingID: pair.id, track: 0, generation: nil) == .paused
             }
-            model.play()
+            try await native.run(.play, id: id)
             try await waitFor("Resume reaches the library and system") {
                 model.player.playback.transport == .playing && model.media.presentation?.isSystemPrimary == true
             }
@@ -392,6 +394,22 @@ final class PlaybackTests: XCTestCase {
                 model.player.transport(recordingID: pair.id, track: 0, generation: nil) == nil &&
                 model.media.presentation?.isSystemPrimary == false
             }
+        }
+
+        model.chooseTrack(track, enqueue: false)
+        try await waitFor("Third playback acquired") { model.media.presentation?.isSystemPrimary == true }
+        let native = try XCTUnwrap(model.media.presentation as? NativeNowPlaying)
+        let id = model.player.playback.playbackID
+        model.chooseTrack(.imported(recording: pair.id, track: 1), enqueue: true)
+        try await native.seek(to: 185, id: id)
+        try await waitFor("Queue advanced on the same system session") {
+            model.player.mediaTitle == "Pulse pair · Track 2" && native.isSystemPrimary
+        }
+        do {
+            try await native.seek(to: 185, id: id)
+            XCTFail("An old Lock Screen scrub reached the replacement track")
+        } catch {
+            XCTAssertEqual(model.player.mediaTitle, "Pulse pair · Track 2")
         }
     }
 

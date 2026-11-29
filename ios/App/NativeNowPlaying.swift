@@ -27,6 +27,7 @@ final class NativeNowPlaying: MediaPresentation {
     private var model: Model?
     private var session: MediaSession<Model>?
     private var activation: Task<Void, Never>?
+    private var activationID: UUID?
     private var itemID: UUID?
     private var transport = PlaybackState.Transport.stopped
     var isSystemPrimary: Bool { session?.isSystemPrimary == true }
@@ -36,8 +37,7 @@ final class NativeNowPlaying: MediaPresentation {
     func update(_ snapshot: PlayerSnapshot, at date: Date) {
         let state = snapshot.playback
         guard state.transport != .stopped, let recording = snapshot.recording, let duration = state.duration else {
-            activation?.cancel()
-            activation = nil
+            cancelActivation()
             model?.content = nil
             model?.commands = []
             model?.playbackSnapshot = nil
@@ -59,6 +59,7 @@ final class NativeNowPlaying: MediaPresentation {
         }
         itemID = state.playbackID
         transport = state.transport
+        if transport == .paused { cancelActivation() }
         progress(state, at: date)
         let id = state.playbackID
         model.commands = [
@@ -68,7 +69,7 @@ final class NativeNowPlaying: MediaPresentation {
             .next { [weak self] in try await self?.run(.next, id: id) }.enabled(snapshot.canAdvance),
             .previous { [weak self] in try await self?.run(.previous, id: id) }.enabled(snapshot.canGoBack),
             .seekToPosition { [weak self] time in
-                try await self?.dispatch(id: id) { SystemMedia.changePosition(time, playbackID: id, on: $0) }
+                try await self?.seek(to: time, id: id)
             }
         ]
         if session == nil { session = MediaSession(model) }
@@ -84,13 +85,23 @@ final class NativeNowPlaying: MediaPresentation {
 
     func requestPrimary() {
         guard let session, transport == .playing, !session.isSystemPrimary, activation == nil else { return }
+        let id = UUID()
+        activationID = id
         activation = Task { [weak self] in
-            defer { if self?.session === session { self?.activation = nil } }
+            defer {
+                if self?.activationID == id {
+                    self?.activation = nil
+                    self?.activationID = nil
+                }
+            }
             do {
                 try Task.checkCancellation()
-                try await session.requestToBecomeApplicationPrimary()
-                try Task.checkCancellation()
-                if UIApplication.shared.applicationState != .background && !session.isSystemPrimary {
+                if UIApplication.shared.applicationState == .background {
+                    try await session.requestToBecomeApplicationPrimary()
+                    try Task.checkCancellation()
+                    guard UIApplication.shared.applicationState == .active && !session.isSystemPrimary else { return }
+                }
+                if self?.activationID == id, self?.transport == .playing {
                     try await session.requestToBecomeSystemPrimary()
                 }
             } catch where !Task.isCancelled {
@@ -100,7 +111,17 @@ final class NativeNowPlaying: MediaPresentation {
         }
     }
 
-    private func run(_ command: SystemMedia.Command, id: UUID) async throws {
+    private func cancelActivation() {
+        activation?.cancel()
+        activation = nil
+        activationID = nil
+    }
+
+    func seek(to time: TimeInterval, id: UUID) async throws {
+        try await dispatch(id: id) { SystemMedia.changePosition(time, playbackID: id, on: $0) }
+    }
+
+    func run(_ command: SystemMedia.Command, id: UUID) async throws {
         try await dispatch(id: id) { command.run(on: $0) }
     }
 
