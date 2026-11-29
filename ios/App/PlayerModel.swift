@@ -233,12 +233,10 @@ final class LibraryPlayer {
     }
 
     func advance() throws {
-        if !upcoming.isEmpty {
+        if !upcoming.isEmpty || canRepeatQueue {
             try next()
         } else if let recording, recording.collectionID == nil, playback.state.track + 1 < playback.state.count {
             try play(recording, track: playback.state.track + 1)
-        } else if canRepeatQueue {
-            try next()
         }
     }
 

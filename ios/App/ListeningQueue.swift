@@ -149,9 +149,15 @@ struct ListeningQueue {
     mutating func goBack(from current: QueuedTrack?, to previous: QueuedTrack) {
         removePending { $0.id == current?.id || $0.id == previous.id }
         if let current {
-            pending.insert(current, at: 0)
-            if isShuffled { shuffled.insert(current, at: 0) }
             if !cycle.contains(where: { $0.id == current.id }) { cycle.insert(current, at: 0) }
+            if isShuffled {
+                let successors = Set(cycle.drop(while: { $0.id != current.id }).dropFirst().map(\.id))
+                let index = pending.firstIndex { successors.contains($0.id) } ?? pending.endIndex
+                pending.insert(current, at: index)
+                shuffled.insert(current, at: 0)
+            } else {
+                pending.insert(current, at: 0)
+            }
         }
         register(previous)
         if let current { played.remove(current.identity) }

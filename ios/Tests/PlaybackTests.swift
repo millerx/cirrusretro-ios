@@ -48,6 +48,21 @@ final class PlaybackTests: XCTestCase {
         queue.restart(after: d)
         XCTAssertEqual(queue.takeNext()?.id, d.id)
         XCTAssertNil(queue.takeNext())
+
+        queue.begin(with: a)
+        [b, c, d].forEach { queue.append($0) }
+        queue.setShuffle(false)
+        queue.setShuffle(true)
+        let played = [c, d].compactMap { _ -> QueuedTrack? in
+            guard let next = queue.takeNext() else { return nil }
+            queue.didPlay(next)
+            return next
+        }
+        XCTAssertEqual(played.map(\.id), [c.id, d.id])
+        queue.goBack(from: d, to: c)
+        XCTAssertEqual(queue.upcoming.map(\.id), [d.id, b.id])
+        queue.setShuffle(false)
+        XCTAssertEqual(queue.upcoming.map(\.id), [b.id, d.id])
     }
 
     func testListeningPreferencesRestoreAndRecoverFromInvalidValues() throws {
@@ -701,6 +716,35 @@ final class PlaybackTests: XCTestCase {
             XCTAssertEqual(playback.state.transport, .stopped)
             XCTAssertEqual(playback.state.elapsed, 1)
             XCTAssertTrue(player.upcoming.isEmpty)
+        }
+    }
+
+    func testRepeatAllNextWrapsBeforeImplicitSubsongNavigation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let first = try library.add(fixture(ext: "spc"), fileName: "start.spc").recording
+        let last = try library.add(fixture(), fileName: "pair.nsf").recording
+        let player = LibraryPlayer()
+        try player.playback.queue.sync {
+            defer { player.playback.shutdown() }
+            player.setRepeatMode(.all)
+            try player.play(first, track: 0)
+            player.enqueue(last, track: 0)
+            XCTAssertEqual(SystemMedia.Command.next.run(on: player), .success)
+            XCTAssertEqual(player.recording?.id, last.id)
+            XCTAssertEqual(player.playback.state.track, 0)
+            XCTAssertTrue(player.upcoming.isEmpty)
+            XCTAssertEqual(SystemMedia.Command.next.run(on: player), .success)
+            XCTAssertEqual(player.recording?.id, first.id)
+            XCTAssertEqual(player.upcoming.map(\.recording.id), [last.id])
+            XCTAssertEqual(player.upcoming.map(\.track), [0])
+
+            player.setRepeatMode(.one)
+            try player.advance()
+            try player.advance()
+            XCTAssertEqual(player.recording?.id, last.id)
+            XCTAssertEqual(player.playback.state.track, 1)
         }
     }
 
