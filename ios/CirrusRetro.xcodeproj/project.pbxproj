@@ -234,7 +234,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "App/Bridge.h";
 				OTHER_LDFLAGS = ("$(inherited)", "-lCirrusNSF", "-lc++", "-lz");
 				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Generated/$(PLATFORM_NAME)");
-				MARKETING_VERSION = 0.5.3;
+				MARKETING_VERSION = 0.5.4;
 				INFOPLIST_FILE = App/Info.plist;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -251,7 +251,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "App/Bridge.h";
 				OTHER_LDFLAGS = ("$(inherited)", "-lCirrusNSF", "-lc++", "-lz");
 				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Generated/$(PLATFORM_NAME)");
-				MARKETING_VERSION = 0.5.3;
+				MARKETING_VERSION = 0.5.4;
 				INFOPLIST_FILE = App/Info.plist;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

@@ -9,7 +9,7 @@ Reconcile at each milestone boundary. ROADMAP.md defines active scope; do not im
 | Sustainable TestFlight renewal and signing | Weekly subscription-backed check targets days 54–60. Inspect the protected signing dates on upload and update in place. See [renewal and recovery](docs/milestone-4.md). |
 | External TestFlight sharing | Optional; review LGPL/GPL obligations, notices, corresponding source and recipient rights before inviting friends. |
 | Battery, memory, audio fidelity and accessibility | Portable hour-render baseline recorded. Physical battery, sustained playback, route fidelity and VoiceOver acceptance are tracked per build in the milestone PR. |
-| Additional formats and broader VGM compatibility | Post-MVP; audit and test individually. |
+| Additional formats and broader VGM compatibility | Post-MVP. Each added core or playback profile requires its own audible seek fixture, sequential-output comparison, transport, endpoint, responsiveness and resource checks before enabling it. |
 | Playlists, channel controls, visualizations | Post-MVP. |
 | iPad-specific development | Indefinitely deferred; iPhone only. |
 | Fully automated cloud session handoffs | Deferred unless supported subscription-only capability becomes available; use established fallback. |
@@ -18,4 +18,4 @@ Reconcile at each milestone boundary. ROADMAP.md defines active scope; do not im
 | M5B hierarchy and scale | Owner reports M5B complete; retain milestone PR evidence for navigation, search and offline acceptance. See [M5B](docs/milestone-5b.md). |
 | App Store Connect export-compliance questionnaire | The M5B assessment supports Boolean `ITSAppUsesNonExemptEncryption = false`; the Release archive check enforces the type and value. Resolved: owner confirms 0.5.1 no longer prompts for encryption documentation. Already-uploaded 0.5.0 (11) must be handled manually. Reassess if the app or linked dependencies add encryption. |
 | Curated timing metadata | M5C implements approved Player timing defaults using available reliable metadata. Existing v1 rejects unknown fields; coordinate a separately versioned Builder contract before adding curated timing fields. See the [proposed field semantics and compatibility plan](docs/milestone-5c.md#curated-timing-compatibility). |
-| Subsequent library milestones | M5C complete. The owner accepted 0.5.2 (14) on iPhone and [PR #12](https://github.com/millerx/cirrusretro-ios/pull/12) merged. M5D shuffle, repeat and favorites is in progress. M5E NES integration and M6 UI polish remain deferred. See ROADMAP.md for versions. |
+| Subsequent library milestones | M5C complete. The owner accepted 0.5.2 (14) on iPhone and [PR #12](https://github.com/millerx/cirrusretro-ios/pull/12) merged. M5D complete. Owner accepted 0.5.3 (15) and PR #13 merged. Version 0.5.4 is reserved for media controls and seeking. M5E NES integration moves to 0.5.5. M6 UI polish remains deferred. See ROADMAP.md for versions. |

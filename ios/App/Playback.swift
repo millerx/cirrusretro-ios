@@ -21,6 +21,8 @@ struct PlaybackState {
     var title = "", artist = "", copyright = ""
     var track = 0, count = 0
     var transport = Transport.stopped
+    var playbackID = UUID()
+    var seeking = false
     var duration: TimeInterval?
     var elapsed: TimeInterval = 0
     var error: String?
@@ -33,8 +35,9 @@ final class Playback {
     private var transportState = PlaybackState()
     var state: PlaybackState {
         var snapshot = transportState
+        snapshot.seeking = seekTarget != nil
         if let output {
-            snapshot.elapsed = Double(output.consumedFrames) / Double(CR_MUSIC_RATE)
+            snapshot.elapsed = Double(baseFrame + Int(output.consumedFrames)) / Double(CR_MUSIC_RATE)
         }
         return snapshot
     }
@@ -50,6 +53,11 @@ final class Playback {
     private var pcm = [Int16](repeating: 0, count: Int(CR_BLOCK_FRAMES * CR_MUSIC_CHANNELS))
     private var decoderLimit: UInt32 = 0
     private var plan = cr_playback_plan()
+    private var baseFrame = 0
+    private var seekTarget: UInt32?
+    private var seekWorkScheduled = false
+    var beforeActivation: (() -> Void)?
+    var beforeDeactivation: (() -> Void)?
     private var publishedSecond = 0
     var progress: ((PlaybackState) -> Void)?
     private(set) var remaining = 0
@@ -115,12 +123,17 @@ final class Playback {
     }
 
     private func deactivateIfIdle() {
-        guard output == nil, sessionActive else { return }
+        guard output == nil else { return }
+        beforeDeactivation?()
+        guard sessionActive else { return }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         sessionActive = false
     }
 
     private func releaseOutput(deactivate: Bool = true) {
+        seekTarget = nil
+        baseFrame = 0
+        transportState.playbackID = UUID()
         resumeAfterInterruption = false
         engineStoppedSince = nil
         timer?.cancel()
@@ -236,6 +249,11 @@ final class Playback {
         resumeAfterInterruption = false
         transportState.error = nil
         do {
+            beforeActivation?()
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback)
+            try session.setActive(true)
+            sessionActive = true
             let audio: CRAudioOutput
             if let output {
                 audio = output // Resume with buffered frames and guest position intact.
@@ -247,25 +265,82 @@ final class Playback {
                 output = audio
                 try produce(into: audio)
             }
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback)
-            try session.setActive(true)
-            sessionActive = true
-            try audio.engine.start()
-            playedThroughExternalOutput = externalOutput
-            hasPlayedSelection = true
-            transportState.transport = .playing
-            let clock = DispatchSource.makeTimerSource(queue: queue)
-            clock.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
-            clock.setEventHandler { [weak self, weak audio] in
-                guard let self, let audio, self.output === audio else { return }
-                self.tick()
-            }
-            timer = clock
-            clock.resume()
+            try start(audio)
         } catch {
             if transportState.transport != .paused { stop() }
             throw error
+        }
+    }
+
+    private func start(_ audio: CRAudioOutput) throws {
+        try audio.engine.start()
+        playedThroughExternalOutput = externalOutput
+        hasPlayedSelection = true
+        transportState.transport = .playing
+        let clock = DispatchSource.makeTimerSource(queue: queue)
+        clock.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
+        clock.setEventHandler { [weak self, weak audio] in
+            guard let self, let audio, self.output === audio else { return }
+            self.tick()
+        }
+        timer = clock
+        clock.resume()
+    }
+
+    // Each seek owns a fresh empty PCM ring. While positioning, a running
+    // graph can serve silence in the background without advancing its clock.
+    func seek(to seconds: TimeInterval) throws {
+        guard seconds.isFinite, transportState.transport != .stopped else {
+            throw PlayerFailure("No active playback position")
+        }
+        let rate = Double(CR_MUSIC_RATE)
+        let bounded = min(max(seconds, 0), Double(plan.total_frames) / rate)
+        let target = UInt32((bounded * rate).rounded())
+        if seekTarget == nil {
+            timer?.cancel()
+            timer = nil
+            output?.engine.stop()
+            let audio = makeOutput()
+            output = audio
+            engineStoppedSince = nil
+            if transportState.transport == .playing {
+                do { try start(audio) } catch { stop(); throw error }
+            }
+        }
+        baseFrame = Int(target)
+        seekTarget = target
+        scheduleSeekWork()
+    }
+
+    private func scheduleSeekWork() {
+        guard !seekWorkScheduled else { return }
+        seekWorkScheduled = true
+        queue.async { [weak self] in self?.continueSeek() }
+    }
+
+    private func continueSeek() {
+        seekWorkScheduled = false
+        guard let target = seekTarget, let output else { return }
+        do {
+            // Yield frequently to remote commands, interruptions and new targets.
+            let deadline = DispatchTime.now() + .milliseconds(4)
+            var position: UInt32 = 0
+            repeat {
+                try check(cr_music_seek_step(handle, target, &position))
+                if position == target {
+                    remaining = Int(plan.total_frames - target)
+                    try produce(into: output)
+                    seekTarget = nil
+                    publishedSecond = Int(state.elapsed)
+                    progress?(state)
+                    return
+                }
+            } while DispatchTime.now() < deadline
+            scheduleSeekWork()
+        } catch {
+            stop()
+            transportState.error = error.localizedDescription
+            notify?(state)
         }
     }
 
@@ -280,13 +355,15 @@ final class Playback {
                 guard let since = engineStoppedSince, now >= since + .seconds(1) else { return }
                 pause()
                 transportState.error = "Audio output paused. Press Play to resume."
-            } else if remaining == 0 && output.consumedFrames == Int(plan.total_frames) {
+            } else if seekTarget != nil {
+                return
+            } else if remaining == 0 && baseFrame + Int(output.consumedFrames) == Int(plan.total_frames) {
                 releaseOutput(deactivate: false)
                 transportState.elapsed = transportState.duration ?? 0
             } else {
                 engineStoppedSince = nil
                 try produce(into: output)
-                let second = Int(output.consumedFrames) / Int(CR_MUSIC_RATE)
+                let second = (baseFrame + Int(output.consumedFrames)) / Int(CR_MUSIC_RATE)
                 if second != publishedSecond {
                     publishedSecond = second
                     progress?(state)

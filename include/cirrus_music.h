@@ -69,6 +69,12 @@ const char *cr_music_select(cr_music *music, unsigned track);
    A block that exceeds the remaining frame_limit allowance leaves the position unchanged.
    An engine error requires selecting a track again or closing. */
 const char *cr_music_render(cr_music *music, int16_t *pcm, size_t frames);
+/* Seek the selected subsong to an absolute stereo frame, including frame_limit.
+   Each call renders/discards at most one max-size block, restarting on rewind.
+   Repeat until *position == target. Between calls the position is playable
+   and the target can change. Invalid arguments preserve state. An engine
+   error requires reselecting. Use on the decoder worker, outside audio callbacks. */
+const char *cr_music_seek_step(cr_music *music, unsigned target, unsigned *position);
 /* Check the narrower cirruspack v1 PSG profile. No allocation or emulation. */
 const char *cr_check_pack_vgm(const uint8_t *bytes, size_t size);
 /* Accepts NULL. Release each successful open exactly once. */

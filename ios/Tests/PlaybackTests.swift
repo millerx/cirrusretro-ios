@@ -471,6 +471,137 @@ final class PlaybackTests: XCTestCase {
         }
     }
 
+    func testSystemMediaReacquiredAfterStopThroughBackgroundAdvance() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let pair = try library.add(fixture(), fileName: "pair.nsf").recording
+        let short = try library.add(fixture(ext: "vgm"), fileName: "short.vgm").recording
+        let player = LibraryPlayer()
+        let media = SystemMedia()
+        media.connect(to: player)
+        defer { player.playback.queue.sync { player.playback.shutdown() } }
+        let advanced = expectation(description: "automatic background transition published")
+        let info = MPNowPlayingInfoCenter.default()
+        let commands = MPRemoteCommandCenter.shared()
+        player.playback.queue.sync {
+            for _ in 0..<3 {
+                XCTAssertTrue(player.perform { try $0.play(pair, track: 1) })
+                XCTAssertEqual(info.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "Pulse pair · Track 2")
+                XCTAssertTrue(commands.playCommand.isEnabled)
+                XCTAssertTrue(commands.changePlaybackPositionCommand.isEnabled)
+                XCTAssertTrue(player.perform { $0.playback.stop() })
+                XCTAssertNil(info.nowPlayingInfo)
+                XCTAssertFalse(commands.changePlaybackPositionCommand.isEnabled)
+            }
+            XCTAssertTrue(player.perform { try $0.play() })
+            for action in [SystemMedia.Command.pause, .play] {
+                XCTAssertEqual(action.run(on: player), .success)
+                XCTAssertEqual(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double,
+                               action == .pause ? 0 : 1)
+            }
+            XCTAssertTrue(player.perform { $0.playback.interruptionBegan() })
+            XCTAssertEqual(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+            XCTAssertTrue(player.perform { try $0.playback.interruptionEnded(shouldResume: true) })
+            XCTAssertEqual(info.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1)
+            XCTAssertTrue(player.perform { try $0.play(short, track: 0) })
+            player.enqueue(pair, track: 0)
+            player.publish = { snapshot in
+                guard snapshot.recording?.id == pair.id else { return }
+                XCTAssertEqual(info.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "Pulse pair · Track 1")
+                XCTAssertTrue(commands.changePlaybackPositionCommand.isEnabled)
+                advanced.fulfill()
+            }
+        }
+        // No foreground UI update drives either the end of track or this publication.
+        XCTAssertTrue((Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("audio") == true)
+        wait(for: [advanced], timeout: 6)
+        withExtendedLifetime(media) {}
+    }
+
+    func testPlayingAndPausedSeekForEveryProfile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+        for name in ["unknown.nsf", "brr.spc", "finite.vgm", "loop-cue.vgm", "fm-cue.vgm",
+                     "dac-loop.vgm", "stereo.vgm", "mixed.vgm"] {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: nil,
+                                                               subdirectory: "Timing"))
+            let item = try library.add(Data(contentsOf: url), fileName: name).recording
+            var output = CRAudioOutput()
+            var graphs = 0
+            let playback = Playback {
+                output = CRAudioOutput()
+                do { try output.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512) }
+                catch { XCTFail(error.localizedDescription) }
+                graphs += 1
+                return output
+            }
+            let player = LibraryPlayer(playback: playback)
+            defer { playback.queue.sync { playback.shutdown() } }
+            let track = (item.metadata.defaultTrack + 1) % item.metadata.trackCount
+            let duration = try playback.queue.sync {
+                try player.play(item, track: track)
+                player.setShuffle(true)
+                player.enqueue(item, track: 0)
+                return try XCTUnwrap(playback.state.duration)
+            }
+            for (iteration, time) in [duration / 2, 0, duration - 0.025, duration].enumerated() {
+                let ready = expectation(description: "\(name) positioned at \(time)")
+                try playback.queue.sync {
+                    if iteration.isMultiple(of: 2) { try player.play() } else { playback.pause() }
+                    let transport = playback.state.transport
+                    let id = player.upcoming.first?.id
+                    let before = graphs
+                    player.progress = { state in
+                        guard !state.seeking else { return }
+                        XCTAssertEqual(state.track, track)
+                        XCTAssertEqual(state.transport, transport)
+                        XCTAssertEqual(state.duration, duration)
+                        XCTAssertEqual(state.elapsed, time, accuracy: 1 / 44100.0)
+                        XCTAssertEqual(graphs, before + 1)
+                        XCTAssertEqual(player.upcoming.first?.id, id)
+                        XCTAssertTrue(player.snapshot.shuffle)
+                        let info = SystemMedia.info(for: player.snapshot)
+                        XCTAssertEqual(info?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double, state.elapsed)
+                        XCTAssertEqual(info?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, transport == .playing ? 1 : 0)
+                        player.progress = nil
+                        ready.fulfill()
+                    }
+                    for offset in 0..<40 {
+                        try playback.seek(to: offset.isMultiple(of: 2) ? duration : 0)
+                    }
+                    XCTAssertEqual(SystemMedia.changePosition(time, on: player), .success)
+                    XCTAssertEqual(SystemMedia.info(for: player.snapshot)?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+                }
+                wait(for: [ready], timeout: 10)
+                if iteration.isMultiple(of: 2) {
+                    try playback.queue.sync {
+                        XCTAssertEqual(try output.engine.renderOffline(512, to: buffer), .success)
+                        XCTAssertGreaterThan(playback.state.elapsed, time)
+                    }
+                }
+            }
+            // A paused seek to the endpoint advances exactly once upon resume.
+            try playback.queue.sync {
+                try player.play()
+                playback.tick()
+                playback.tick()
+                XCTAssertTrue(player.upcoming.isEmpty)
+                XCTAssertEqual(playback.state.track, 0)
+                XCTAssertEqual(playback.state.elapsed, 0)
+                // A queued seek continuation cannot resurrect a stopped graph.
+                try playback.seek(to: duration)
+                playback.stop()
+                try player.play()
+                XCTAssertEqual(playback.state.elapsed, 0)
+                XCTAssertFalse(playback.state.seeking)
+            }
+        }
+    }
+
     func testFiniteVGMDrainsAndStops() throws {
         let player = Playback()
         let stopped = expectation(description: "finite VGM reached end")

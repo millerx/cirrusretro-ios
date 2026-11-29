@@ -50,6 +50,8 @@ final class LibraryPlayer {
     }
 
     var publish: ((PlayerSnapshot) -> Void)?
+    var presentMedia: ((PlayerSnapshot) -> Void)?
+    var progress: ((PlaybackState) -> Void)?
 
     init(playback: Playback = Playback(), preferences: ListeningPreferences? = nil,
          randomIndex: @escaping (Range<Int>) -> Int = { Int.random(in: $0) }) {
@@ -58,6 +60,11 @@ final class LibraryPlayer {
         queue = ListeningQueue(randomIndex: randomIndex)
         queue.setShuffle(preferences?.shuffle ?? false)
         repeatMode = preferences?.repeatMode ?? .off
+        playback.progress = { [weak self] state in
+            guard let self else { return }
+            self.presentMedia?(self.snapshot)
+            self.progress?(state)
+        }
         playback.notify = { [weak self] state in
             self?.perform {
                 if let error = state.error { throw PlayerFailure(error) }
@@ -81,6 +88,7 @@ final class LibraryPlayer {
         }
         var result = snapshot
         result.message = message
+        presentMedia?(result)
         publish?(result)
         return success
     }
@@ -287,14 +295,12 @@ final class PlayerModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.player = snapshot
-                self.media.update(snapshot)
             }
         }
-        session.playback.progress = { [weak self] state in
+        session.progress = { [weak self] state in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.player.playback = state
-                self.media.update(self.player)
             }
         }
         media.connect(to: session)
@@ -465,6 +471,12 @@ final class PlayerModel: ObservableObject {
     func setShuffle(_ enabled: Bool) { perform { $0.setShuffle(enabled) } }
     func setRepeatMode(_ mode: RepeatMode) { perform { $0.setRepeatMode(mode) } }
     func play() { if !busy { perform { try $0.play() } } }
+    func seek(_ seconds: Double, playbackID: UUID) {
+        perform { session in
+            guard session.playback.state.playbackID == playbackID else { return }
+            try session.playback.seek(to: seconds)
+        }
+    }
     func pause() { perform { $0.playback.pause() } }
     func stop() { perform { $0.playback.stop() } }
     func select(_ track: Int) { if !busy { perform { try $0.select(track) } } }
