@@ -25,6 +25,9 @@ final class SystemMediaUITests: XCTestCase {
             let pause = sheet.buttons["Pause"]
             let foundTitle = title.waitForExistence(timeout: 4)
             capture("Pull-down after Play \(cycle)", board: board)
+            if !foundTitle {
+                captureControlCenter(from: app, board: board, name: "Pulse pair Control Center after missing card")
+            }
             XCTAssertTrue(foundTitle && !title.frame.isEmpty && sheet.frame.intersects(title.frame), "Pulse pair is missing from the pulled-down system UI")
             XCTAssertTrue(pause.exists && pause.isHittable, "No usable Pause button on the system media card")
             pause.tap()
@@ -61,7 +64,17 @@ final class SystemMediaUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS[c] %@", "Reference tone")).firstMatch
         let appeared = title.waitForExistence(timeout: 5)
         capture("AVKit reference pull-down", board: board)
+        if !appeared {
+            captureControlCenter(from: reference, board: board, name: "AVKit Control Center after missing card")
+        }
         XCTAssertTrue(appeared && pause.exists && pause.isHittable, "The reference AVKit player also lacks system controls")
+    }
+
+    @MainActor
+    private func captureControlCenter(from app: XCUIApplication, board: XCUIApplication, name: String) {
+        drag(in: board, x: 0.5, from: 0.99, to: 0.18)
+        drag(in: app, x: 0.95, from: 0.001, to: 0.85)
+        capture(name, board: board)
     }
 
     @MainActor
