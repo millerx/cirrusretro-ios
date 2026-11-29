@@ -1,0 +1,37 @@
+name: System media UI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cover-sheet:
+    if: github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      # The owner reproduced on 27.0.1. The runner provides its 27.0 simulator.
+      MEDIA_UI_OS: "27.0"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: scripts/build-ios-core
+      - run: scripts/test-system-media-ui "$RUNNER_TEMP/media-ui"
+      - name: Export system-screen evidence
+        if: always() && !cancelled()
+        run: |
+          for result in "$RUNNER_TEMP"/media-ui/*.xcresult; do
+            [[ -d "$result" ]] || continue
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/media-ui/evidence/$(basename "$result" .xcresult)"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: system-media-screen
+          path: ${{ runner.temp }}/media-ui/evidence
+          retention-days: 14
+          if-no-files-found: warn

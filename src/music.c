@@ -10,7 +10,7 @@ struct cr_nsf {
     cr_music_info info;
     cr_track_timing timing;
     int playing;
-    unsigned frames_left;
+    unsigned frames_left, track;
 };
 
 static unsigned little16(const uint8_t *p)
@@ -181,6 +181,7 @@ const char *cr_music_select(cr_music *music, unsigned track)
     if (!music || track >= music->info.track_count)
         return "track outside track range";
     music->playing = !gme_start_track(music->emu, (int)track) && !gme_warning(music->emu);
+    music->track = track;
     music->frames_left = music->info.frame_limit;
     return music->playing ? NULL : "engine could not start track";
 }
@@ -198,6 +199,30 @@ const char *cr_music_render(cr_music *music, int16_t *pcm, size_t frames)
         return "engine error during playback";
     }
     music->frames_left -= (unsigned)frames;
+    return NULL;
+}
+
+const char *cr_music_seek_step(cr_music *music, unsigned target, unsigned *position)
+{
+    if (!music || !music->playing || !position || target > music->info.frame_limit)
+        return "invalid seek request";
+    unsigned current = music->info.frame_limit - music->frames_left;
+    if (target < current) {
+        const char *error = cr_music_select(music, music->track);
+        if (error)
+            return error;
+        current = 0;
+    }
+    unsigned frames = target - current;
+    if (frames > CR_MUSIC_MAX_RENDER_FRAMES)
+        frames = CR_MUSIC_MAX_RENDER_FRAMES;
+    if (frames) {
+        int16_t discarded[CR_MUSIC_MAX_RENDER_FRAMES * CR_MUSIC_CHANNELS];
+        const char *error = cr_music_render(music, discarded, frames);
+        if (error)
+            return error;
+    }
+    *position = current + frames;
     return NULL;
 }
 

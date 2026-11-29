@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @main
@@ -321,8 +322,7 @@ private struct LibraryTrackRow: View {
         switch transport {
         case .playing: "speaker.wave.2"
         case .paused: "pause.circle"
-        case .stopped: "checkmark.circle"
-        case nil: "play"
+        case .stopped, nil: "play"
         }
     }
 
@@ -406,6 +406,35 @@ private struct RecordingView: View {
     }
 }
 
+private struct PlaybackScrubber: View {
+    let playback: PlaybackState
+    let duration: Double
+    let commit: (Double, UUID) -> Void
+    @State private var draft: Double?
+
+    var body: some View {
+        Slider(value: Binding(get: { draft ?? min(playback.elapsed, duration) },
+                              set: { draft = $0 }),
+               in: 0...duration, onEditingChanged: { editing in
+                   if !editing, let draft {
+                       commit(draft, playback.playbackID)
+                       self.draft = nil
+                   }
+               }) { Text("Playback position") }
+            .accessibilityValue(Duration.seconds(Int(draft ?? playback.elapsed)).formatted(.time(pattern: .minuteSecond)))
+            .accessibilityAdjustableAction { direction in
+                let delta: Double
+                switch direction {
+                case .increment: delta = 5
+                case .decrement: delta = -5
+                @unknown default: return
+                }
+                commit(playback.elapsed + delta, playback.playbackID)
+            }
+            .disabled(playback.transport == .stopped)
+    }
+}
+
 private struct NowPlayingView: View {
     @ObservedObject var model: PlayerModel
 
@@ -434,7 +463,17 @@ private struct NowPlayingView: View {
                         LabeledContent("Subsong", value: String(playback.track + 1))
                     }
                     LabeledContent("Status", value: playback.transport.rawValue)
+                        .contextMenu {
+                            Button("Copy Playback Report") {
+                                UIPasteboard.general.setItems(
+                                    [[UTType.utf8PlainText.identifier: model.media.playbackReport()]],
+                                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
+                            }
+                        }
+                        .accessibilityIdentifier("playback-status")
                     if let duration = playback.duration {
+                        PlaybackScrubber(playback: playback, duration: duration, commit: model.seek)
+                            .id(playback.playbackID)
                         LabeledContent("Elapsed / Total") {
                             Text("\(Duration.seconds(Int(playback.elapsed)).formatted(.time(pattern: .minuteSecond))) / \(Duration.seconds(Int(duration)).formatted(.time(pattern: .minuteSecond)))")
                                 .monospacedDigit()
