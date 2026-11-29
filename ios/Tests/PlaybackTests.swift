@@ -170,7 +170,9 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(first.recording.metadata.trackCount, 2)
         XCTAssertEqual(first.recording.metadata.defaultTrack, 1)
         let catalog = LibraryCatalog(recordings: [first.recording, second])
-        XCTAssertEqual(catalog.search("CIRRUS").map(\.id), [.route(.recording(first.recording.id))])
+        XCTAssertEqual(catalog.search("CIRRUS").map(\.id), [
+            .route(.recording(first.recording.id)), .route(.recording(second.id))
+        ])
         XCTAssertEqual(catalog.search("two-tracks").map(\.id), [.route(.recording(first.recording.id))])
         XCTAssertEqual(catalog.search("spc").map(\.id), [.route(.recording(second.id))])
         XCTAssertEqual(try library.contents().recordings.map(\.title), ["BRR pulse", "PSG pulse", "Pulse pair"])
