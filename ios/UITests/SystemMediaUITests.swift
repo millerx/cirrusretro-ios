@@ -78,12 +78,13 @@ final class SystemMediaUITests: XCTestCase {
         func inspectSheet(after action: String, playing: Bool) {
             drag(in: app, x: 0.15, from: 0.001, to: 0.85)
             XCTAssertTrue(sheet.waitForExistence(timeout: 4), "Cover sheet did not open after " + action)
+            let pause = sheet.buttons["Pause"]
             let matches: Bool
             if playing {
                 matches = title.waitForExistence(timeout: 4) && sheet.frame.intersects(title.frame)
-                    && sheet.buttons["Pause"].isHittable
+                    && pause.exists && pause.isHittable
             } else {
-                matches = title.waitForNonExistence(timeout: 4) && !sheet.buttons["Pause"].isHittable
+                matches = title.waitForNonExistence(timeout: 4) && !(pause.exists && pause.isHittable)
             }
             let label = (firstPullWhilePlaying ? "Play first" : "Stop first") + " – " + action
             print("Media observation: " + label + (matches ? " matched" : " FAILED"))
