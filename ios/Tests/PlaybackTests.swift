@@ -354,6 +354,36 @@ final class PlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testStopAndReplayOrderOutstandingPrimaryRequests() async {
+        let requests = MediaPrimaryRequests()
+        let began = expectation(description: "initial primary request began")
+        let replayed = expectation(description: "latest replay requested primacy")
+        var release: CheckedContinuation<Void, Never>?
+        var events: [String] = []
+        requests.submit {
+            events.append("initial")
+            await withCheckedContinuation { continuation in
+                release = continuation
+                began.fulfill()
+            }
+            XCTAssertTrue(Task.isCancelled)
+            events.append("retired")
+        }
+        await fulfillment(of: [began], timeout: 3)
+        requests.cancel()
+        requests.submit { events.append("superseded replay") }
+        requests.cancel()
+        requests.submit {
+            events.append("latest replay")
+            replayed.fulfill()
+        }
+        XCTAssertEqual(events, ["initial"])
+        release?.resume()
+        await fulfillment(of: [replayed], timeout: 3)
+        XCTAssertEqual(events, ["initial", "retired", "latest replay"])
+    }
+
+    @MainActor
     func testIndividualImportOwnsSystemNowPlayingOnFirstPlayAndReplay() async throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Explicit system primacy requires iOS 27") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

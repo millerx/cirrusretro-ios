@@ -11,6 +11,37 @@ protocol MediaPresentation: AnyObject {
     func progress(_ state: PlaybackState, at date: Date)
 }
 
+// Cancellation cannot recall a primary request already submitted to iOS. Finish
+// that call before promoting the latest live session, even if Stop and replay
+// have already published their respective metadata.
+@MainActor
+final class MediaPrimaryRequests {
+    typealias Request = @MainActor () async -> Void
+    private var current: Task<Void, Never>?
+    private var pending: Request?
+
+    func cancel() {
+        pending = nil
+        current?.cancel()
+    }
+
+    func submit(_ request: @escaping Request) {
+        if let current {
+            if current.isCancelled { pending = request }
+            return
+        }
+        current = Task { [weak self] in
+            if !Task.isCancelled { await request() }
+            guard let self else { return }
+            self.current = nil
+            if let next = self.pending {
+                self.pending = nil
+                self.submit(next)
+            }
+        }
+    }
+}
+
 @available(iOS 27.0, *)
 @MainActor
 final class NativeNowPlaying: MediaPresentation {
@@ -26,8 +57,7 @@ final class NativeNowPlaying: MediaPresentation {
     private weak var player: LibraryPlayer?
     private var model: Model?
     private var session: MediaSession<Model>?
-    private var activation: Task<Void, Never>?
-    private var activationID: UUID?
+    private let primaryRequests = MediaPrimaryRequests()
     private var itemID: UUID?
     private var transport = PlaybackState.Transport.stopped
     var isSystemPrimary: Bool { session?.isSystemPrimary == true }
@@ -37,7 +67,7 @@ final class NativeNowPlaying: MediaPresentation {
     func update(_ snapshot: PlayerSnapshot, at date: Date) {
         let state = snapshot.playback
         guard state.transport != .stopped, let recording = snapshot.recording, let duration = state.duration else {
-            cancelActivation()
+            primaryRequests.cancel()
             model?.content = nil
             model?.commands = []
             model?.playbackSnapshot = nil
@@ -59,7 +89,7 @@ final class NativeNowPlaying: MediaPresentation {
         }
         itemID = state.playbackID
         transport = state.transport
-        if transport == .paused { cancelActivation() }
+        if transport == .paused { primaryRequests.cancel() }
         progress(state, at: date)
         let id = state.playbackID
         model.commands = [
@@ -73,7 +103,7 @@ final class NativeNowPlaying: MediaPresentation {
             }
         ]
         if session == nil { session = MediaSession(model) }
-        if newItem || beganPlaying { requestPrimary() }
+        if newItem || beganPlaying { requestPrimary(playbackStarted: true) }
     }
 
     func progress(_ state: PlaybackState, at date: Date) {
@@ -83,38 +113,26 @@ final class NativeNowPlaying: MediaPresentation {
             elapsedTime: state.elapsed, timestamp: date)
     }
 
-    func requestPrimary() {
-        guard let session, transport == .playing, !session.isSystemPrimary, activation == nil else { return }
-        let id = UUID()
-        activationID = id
-        activation = Task { [weak self] in
-            defer {
-                if self?.activationID == id {
-                    self?.activation = nil
-                    self?.activationID = nil
-                }
-            }
+    func requestPrimary(playbackStarted: Bool = false) {
+        guard let session, transport == .playing else { return }
+        // Replay explicitly presents the new session. The framework can report
+        // primary ownership before the Lock Screen has adopted that session.
+        guard playbackStarted || !session.isSystemPrimary else { return }
+        primaryRequests.submit { [weak self, weak session] in
+            guard let self, let session, self.session === session, self.transport == .playing else { return }
             do {
-                try Task.checkCancellation()
                 if UIApplication.shared.applicationState == .background {
                     try await session.requestToBecomeApplicationPrimary()
                     try Task.checkCancellation()
-                    guard UIApplication.shared.applicationState == .active && !session.isSystemPrimary else { return }
+                    guard self.session === session, self.transport == .playing,
+                          UIApplication.shared.applicationState == .active else { return }
                 }
-                if self?.activationID == id, self?.transport == .playing {
-                    try await session.requestToBecomeSystemPrimary()
-                }
+                try await session.requestToBecomeSystemPrimary()
             } catch where !Task.isCancelled {
                 Logger(subsystem: "org.cirrusretro.player", category: "NowPlaying")
-                    .error("Could not make playback primary: \(error.localizedDescription, privacy: .public)")
+                    .error("Could not make playback primary: \(String(describing: error), privacy: .public)")
             } catch {}
         }
-    }
-
-    private func cancelActivation() {
-        activation?.cancel()
-        activation = nil
-        activationID = nil
     }
 
     func seek(to time: TimeInterval, id: UUID) async throws {
