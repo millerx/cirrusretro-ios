@@ -78,8 +78,8 @@ See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow
 
 | Milestone | App version | Scope and acceptance |
 | --- | --- | --- |
-| M5A · Package import and validation (in progress) | 0.5.0 | Import v1 packages from Files, validate every member, commit offline revisions atomically, preserve identities, play mapped subsongs and remove collections. Use the pinned Builder examples and the [physical acceptance procedure](docs/milestone-5a.md). |
-| M5B · Hierarchical music library (proposed) | 0.5.1 | Browse collections, games, soundtracks and tracks across the on-device library. |
+| M5A · Package import and validation (complete) | 0.5.0 | Import v1 packages from Files, validate every member, commit offline revisions atomically, preserve identities, play mapped subsongs and remove collections. Use the pinned Builder examples and the [physical acceptance procedure](docs/milestone-5a.md). |
+| M5B · Hierarchical music library (next) | 0.5.1 | Browse collections, games, soundtracks and tracks across the on-device library. **Required delivery fix:** add `ITSAppUsesNonExemptEncryption = false` to `ios/App/Info.plist` after confirming the current application and all linked dependencies use no non-exempt encryption; assert the value in the generated Release app archive and CI so future TestFlight uploads include it. |
 | M5C · Track duration and playback policies (proposed) | 0.5.2 | Define duration sources, fallback timing and loop/fade policy with Builder. |
 | M5D · Shuffle, repeat and favorites (proposed) | 0.5.3 | Add listening controls and local preferences keyed by stable identity. |
 | M5E · NES integration (proposed) | 0.5.4 | Accept a privately curated real NES collection across both projects, including scale and revision behavior. |
