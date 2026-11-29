@@ -121,12 +121,17 @@ private struct CollectionView: View {
                         ForEach(game.soundtracks) { soundtrack in
                             DisclosureGroup {
                                 ForEach(soundtrack.tracks) { track in
+                                    let isPlaying = model.player.recording?.generation == collection.generation
+                                        && model.player.isPlaying(recordingID: collection.recordingID(for: track),
+                                                                  track: track.playerIndex)
                                     Button {
                                         model.play(track, in: collection, inventory: inventory)
                                         showPlayback()
                                     } label: {
-                                        Label(track.title, systemImage: "play")
+                                        Label(track.title, systemImage: isPlaying ? "speaker.wave.2" : "play")
                                     }
+                                    .accessibilityLabel(isPlaying ? "Show playback for \(track.title)" : "Play \(track.title)")
+                                    .accessibilityValue(isPlaying ? "Playing" : "")
                                     .disabled(model.busy)
                                 }
                             } label: { Text(verbatim: soundtrack.title) }

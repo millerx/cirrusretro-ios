@@ -6,6 +6,10 @@ struct InstalledCollection: Codable, Identifiable {
     let retired: Set<String>
     let metadata: [String: MusicMetadata]
     var id: String { manifest.collection_id }
+
+    func recordingID(for track: PackManifest.Track) -> Recording.ID {
+        id + "/" + track.id
+    }
 }
 
 // The library queue is the sole writer. Each current.json names an immutable
@@ -116,7 +120,7 @@ struct CollectionStore {
         guard let entry = inventory[track.file], let info = collection.metadata[track.file] else { return nil }
         let url = folder(collection.id).appendingPathComponent(collection.generation.uuidString)
             .appendingPathComponent(entry.sha256)
-        return Recording(id: collection.id + "/" + track.id, fileName: track.file, metadata: info,
+        return Recording(id: collection.recordingID(for: track), fileName: track.file, metadata: info,
                          url: url, available: true, packageHash: entry.sha256, packageTitle: track.title,
                          collectionID: collection.id, generation: collection.generation)
     }
