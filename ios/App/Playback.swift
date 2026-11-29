@@ -34,8 +34,7 @@ final class Playback {
     var state: PlaybackState {
         var snapshot = transportState
         if let output {
-            let buffered = Int(CR_QUEUE_FRAMES) - Int(output.freeFrames)
-            snapshot.elapsed = Double(max(0, frameLimit - remaining - buffered)) / Double(CR_MUSIC_RATE)
+            snapshot.elapsed = Double(output.consumedFrames) / Double(CR_MUSIC_RATE)
         }
         return snapshot
     }
@@ -49,7 +48,10 @@ final class Playback {
     private var engineStoppedSince: DispatchTime?
     private var timer: DispatchSourceTimer?
     private var pcm = [Int16](repeating: 0, count: Int(CR_BLOCK_FRAMES * CR_MUSIC_CHANNELS))
-    private var frameLimit = 0
+    private var decoderLimit: UInt32 = 0
+    private var plan = cr_playback_plan()
+    private var publishedSecond = 0
+    var progress: ((PlaybackState) -> Void)?
     private(set) var remaining = 0
     var notify: ((PlaybackState) -> Void)?
 
@@ -75,6 +77,12 @@ final class Playback {
         return try MusicMetadata(info)
     }
 
+    private func playbackPlan(_ handle: OpaquePointer, track: Int, limit: UInt32) throws -> cr_playback_plan {
+        var timing = cr_track_timing()
+        try check(cr_music_get_timing(handle, UInt32(track), &timing))
+        return cr_resolve_playback(nil, timing, limit)
+    }
+
     // Preserve the current selection/output if a replacement fails validation or saving.
     func load(_ data: Data, saveTo url: URL? = nil, track: Int? = nil,
               continuingSession: Bool = false) throws {
@@ -87,6 +95,7 @@ final class Playback {
         let selectedTrack = track ?? metadata.defaultTrack
         guard (0..<metadata.trackCount).contains(selectedTrack) else { throw PlayerFailure("Invalid track") }
         try check(cr_music_select(candidate, UInt32(selectedTrack)))
+        let selectionPlan = try playbackPlan(candidate, track: selectedTrack, limit: info.frame_limit)
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
@@ -94,15 +103,15 @@ final class Playback {
         }
         releaseOutput(deactivate: !continuingSession)
         cr_music_close(handle)
-        frameLimit = Int(info.frame_limit)
+        plan = selectionPlan
+        decoderLimit = info.frame_limit
         handle = candidate
         hasPlayedSelection = false
         adopted = true
         transportState = PlaybackState(title: metadata.title, artist: metadata.artist,
                               copyright: metadata.copyright, track: selectedTrack,
                               count: metadata.trackCount,
-                              duration: frameLimit < Int(CR_MUSIC_MAX_TRACK_FRAMES)
-                                ? Double(frameLimit) / Double(CR_MUSIC_RATE) : nil)
+                              duration: Double(plan.total_frames) / Double(CR_MUSIC_RATE))
     }
 
     private func deactivateIfIdle() {
@@ -122,6 +131,7 @@ final class Playback {
         }
         if deactivate { deactivateIfIdle() }
         transportState.transport = .stopped
+        transportState.elapsed = 0
     }
 
     func stop() { releaseOutput() }
@@ -193,10 +203,13 @@ final class Playback {
     }
 
     func select(_ track: Int) throws {
-        guard (0..<state.count).contains(track) else { throw PlayerFailure("Invalid track") }
+        guard let handle, (0..<state.count).contains(track) else { throw PlayerFailure("Invalid track") }
+        let selectionPlan = try playbackPlan(handle, track: track, limit: decoderLimit)
         let restart = transportState.transport == .playing
         releaseOutput(deactivate: !restart)
         hasPlayedSelection = false
+        plan = selectionPlan
+        transportState.duration = Double(plan.total_frames) / Double(CR_MUSIC_RATE)
         transportState.track = track
         if restart { try play() }
     }
@@ -209,6 +222,7 @@ final class Playback {
         while budget > 0 {
             let frames = min(Int(CR_BLOCK_FRAMES), budget)
             try check(cr_music_render(handle, &pcm, frames))
+            cr_apply_playback_fade(plan, plan.total_frames - UInt32(remaining), &pcm, UInt32(frames))
             pcm.withUnsafeBufferPointer { output.write($0.baseAddress!, frames: UInt32(frames)) }
             remaining -= frames
             budget -= frames
@@ -226,7 +240,8 @@ final class Playback {
                 audio = output // Resume with buffered frames and guest position intact.
             } else {
                 try check(cr_music_select(handle, UInt32(state.track)))
-                remaining = frameLimit
+                remaining = Int(plan.total_frames)
+                publishedSecond = 0
                 audio = makeOutput()
                 output = audio
                 try produce(into: audio)
@@ -241,7 +256,10 @@ final class Playback {
             transportState.transport = .playing
             let clock = DispatchSource.makeTimerSource(queue: queue)
             clock.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
-            clock.setEventHandler { [weak self] in self?.tick() }
+            clock.setEventHandler { [weak self, weak audio] in
+                guard let self, let audio, self.output === audio else { return }
+                self.tick()
+            }
             timer = clock
             clock.resume()
         } catch {
@@ -261,11 +279,17 @@ final class Playback {
                 guard let since = engineStoppedSince, now >= since + .seconds(1) else { return }
                 pause()
                 transportState.error = "Audio output paused. Press Play to resume."
-            } else if remaining == 0 && output.freeFrames == Int(CR_QUEUE_FRAMES) {
+            } else if remaining == 0 && output.consumedFrames == Int(plan.total_frames) {
                 releaseOutput(deactivate: false)
+                transportState.elapsed = transportState.duration ?? 0
             } else {
                 engineStoppedSince = nil
                 try produce(into: output)
+                let second = Int(output.consumedFrames) / Int(CR_MUSIC_RATE)
+                if second != publishedSecond {
+                    publishedSecond = second
+                    progress?(state)
+                }
                 return
             }
         } catch {

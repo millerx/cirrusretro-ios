@@ -10,7 +10,7 @@ static uint32_t le32(const uint8_t *p)
    and follows one backward edge at END. Validate both cursor and work bounds
    across that edge before giving it any input. */
 static const char *scan(const uint8_t *b, size_t pos, size_t end, size_t loop,
-                        int fm, int exact_end, cr_music_info *info)
+                        int fm, int exact_end, cr_music_info *info, cr_track_timing *timing)
 {
     uint64_t frames = 0, loop_frame = 0;
     size_t loop_commands = 0, bank_size = 0, pcm = 0;
@@ -42,14 +42,21 @@ static const char *scan(const uint8_t *b, size_t pos, size_t end, size_t loop,
                 // the suffix-to-prefix burst with the actual credit at END.
                 // With nonnegative net credit per lap, subsequent laps start
                 // with at least this second lap's credit or reach a fixed point.
+                timing->kind = CR_TIMING_LOOP;
+                timing->body_frames = loop_frame;
+                timing->loop_frames = frames - loop_frame;
                 replay = 1;
                 pos = loop;
                 continue;
             }
             if (!frames)
                 return "VGM contains no timed audio";
-            if (!loop && frames < CR_MUSIC_MAX_TRACK_FRAMES)
-                info->frame_limit = (unsigned)frames;
+            if (!loop) {
+                timing->kind = CR_TIMING_FINITE;
+                timing->body_frames = frames;
+                if (frames < CR_MUSIC_MAX_TRACK_FRAMES)
+                    info->frame_limit = (unsigned)frames;
+            }
             return NULL;
         } else if (cmd == 0x4f || cmd == 0x50) {
             if (left < 1)
@@ -99,7 +106,7 @@ static const char *scan(const uint8_t *b, size_t pos, size_t end, size_t loop,
     return "missing VGM end command";
 }
 
-const char *cr_validate_vgm(const uint8_t *b, size_t size, cr_music_info *info)
+const char *cr_validate_vgm(const uint8_t *b, size_t size, cr_music_info *info, cr_track_timing *timing)
 {
     if (size <= 0x40 || le32(b + 4) != size - 4)
         return "invalid VGM file length";
@@ -139,7 +146,7 @@ const char *cr_validate_vgm(const uint8_t *b, size_t size, cr_music_info *info)
     uint32_t rel = le32(b + 0x1c);
     if (rel && (rel >= end - 0x1c || 0x1c + rel < start))
         return "invalid VGM loop offset";
-    return scan(b, start, end, rel ? 0x1c + rel : 0, fm != 0, 0, info);
+    return scan(b, start, end, rel ? 0x1c + rel : 0, fm != 0, 0, info, timing);
 }
 
 const char *cr_check_pack_vgm(const uint8_t *b, size_t size)
@@ -153,5 +160,6 @@ const char *cr_check_pack_vgm(const uint8_t *b, size_t size)
             return "unsupported VGM package header";
     }
     cr_music_info info = {0};
-    return scan(b, 64, size, 0, 0, 1, &info);
+    cr_track_timing timing = {0};
+    return scan(b, 64, size, 0, 0, 1, &info, &timing);
 }

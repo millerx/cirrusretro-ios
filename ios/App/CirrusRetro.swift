@@ -362,6 +362,12 @@ private struct NowPlayingView: View {
                         LabeledContent("Subsong", value: String(playback.track + 1))
                     }
                     LabeledContent("Status", value: playback.transport.rawValue)
+                    if let duration = playback.duration {
+                        LabeledContent("Elapsed / Total") {
+                            Text("\(Duration.seconds(Int(playback.elapsed)).formatted(.time(pattern: .minuteSecond))) / \(Duration.seconds(Int(duration)).formatted(.time(pattern: .minuteSecond)))")
+                                .monospacedDigit()
+                        }
+                    }
                     if playback.transport == .playing {
                         Button("Pause", action: model.pause)
                     } else {

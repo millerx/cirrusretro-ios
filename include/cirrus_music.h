@@ -36,6 +36,28 @@ typedef struct {
 const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out);
 /* Copies metadata into caller storage, independent of the handle's lifetime. */
 const char *cr_music_get_info(const cr_music *music, cr_music_info *out);
+/* Timing evidence in 44,100 Hz frames, independent of the decoder's render
+   limit. FINITE uses body_frames and an optional authored ending fade.
+   LOOP uses body_frames for the intro and loop_frames for one full lap. */
+typedef enum { CR_TIMING_UNKNOWN, CR_TIMING_FINITE, CR_TIMING_LOOP } cr_timing_kind;
+typedef struct {
+    cr_timing_kind kind;
+    uint64_t body_frames, loop_frames, fade_frames;
+} cr_track_timing;
+
+const char *cr_music_get_timing(const cr_music *music, unsigned track, cr_track_timing *out);
+
+typedef struct {
+    unsigned total_frames, fade_frames;
+} cr_playback_plan;
+
+/* The player supplies validated curated evidence when a future format supports it.
+   Decoder ceilings also apply to curated plans. Raw PCM clients retain their limits. */
+cr_playback_plan cr_resolve_playback(const cr_track_timing *curated, cr_track_timing detected,
+                                     unsigned frame_limit);
+/* Apply the plan to one rendered stereo block at its absolute frame offset. */
+void cr_apply_playback_fade(cr_playback_plan plan, unsigned first, int16_t *pcm, unsigned frames);
+
 /* Select before rendering. Selecting again restarts at frame zero.
    An out-of-range track preserves the current position and selection.
    An engine selection error requires selecting again or closing. */

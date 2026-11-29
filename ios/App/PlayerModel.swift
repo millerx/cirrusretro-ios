@@ -33,7 +33,7 @@ struct PlayerSnapshot {
 // Selection, queue mutations and automatic progression share the playback
 // worker. The audio callback continues to consume only the PCM ring.
 final class LibraryPlayer {
-    let playback = Playback()
+    let playback: Playback
     private(set) var recording: Recording?
     private(set) var upcoming: [QueuedTrack] = []
     private var history: [QueuedTrack] = []
@@ -44,7 +44,8 @@ final class LibraryPlayer {
 
     var publish: ((PlayerSnapshot) -> Void)?
 
-    init() {
+    init(playback: Playback = Playback()) {
+        self.playback = playback
         playback.notify = { [weak self] state in
             self?.perform {
                 if let error = state.error { throw PlayerFailure(error) }
@@ -219,6 +220,13 @@ final class PlayerModel: ObservableObject {
                 guard let self else { return }
                 self.player = snapshot
                 self.media.update(snapshot)
+            }
+        }
+        session.playback.progress = { [weak self] state in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.player.playback = state
+                self.media.update(self.player)
             }
         }
         media.connect(to: session)

@@ -13,6 +13,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | Maintenance · iOS 26 minimum | 0.4.1 |
 | 5A · Package import and validation | 0.5.0 |
 | 5B · Hierarchical music library | 0.5.1 |
+| 5C · Track duration and playback policies | 0.5.2 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
@@ -81,7 +82,7 @@ See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow
 | --- | --- | --- |
 | M5A · Package import and validation (complete) | 0.5.0 | Import v1 packages from Files, validate every member, commit offline revisions atomically, preserve identities, play mapped subsongs and remove collections. Use the pinned Builder examples and the [physical acceptance procedure](docs/milestone-5a.md). |
 | M5B · Hierarchical music library (complete) | 0.5.1 | Browse the ordered collection hierarchy, search package entities and individual imports, and use existing playback and queue operations. The export assessment and Release archive check are documented with the [physical acceptance checklist](docs/milestone-5b.md). Owner confirms milestone complete and encryption questionnaire no longer appears. |
-| M5C · Track duration and playback policies (next) | 0.5.2 | Prefer curated timing when available, then reliable emulator metadata, then fallback. Known loops: intro plus two loops followed by 5-second fade. Finite tracks: natural end. Unknown: 180 seconds followed by 5-second fade. Advance queue automatically; show elapsed and planned total duration. Preserve v1 compatibility; coordinate any future curated timing contract with Builder. |
+| M5C · Track duration and playback policies (in verification) | 0.5.2 | Prefer curated timing when available, then reliable emulator metadata, then fallback. Known loops: intro plus two loops followed by 5-second fade. Finite tracks: natural end. Unknown: 180 seconds followed by 5-second fade. Advance queue automatically; show elapsed and planned total duration. Preserve v1 compatibility; coordinate any future curated timing contract with Builder. See the [iPhone checks and timing evidence](docs/milestone-5c.md). |
 | M5D · Shuffle, repeat and favorites (proposed) | 0.5.3 | Add listening controls and local preferences keyed by stable identity. |
 | M5E · NES integration (proposed) | 0.5.4 | Accept a privately curated real NES collection across both projects, including scale and revision behavior. |
 | M6 · UI polish (proposed) | 0.6.0 | Refine the verified library and playback experience. |
