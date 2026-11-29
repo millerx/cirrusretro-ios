@@ -22,13 +22,13 @@ final class SystemMedia {
             guard enabled(in: player.snapshot) else { return .noActionableNowPlayingItem }
             let success = player.perform { player in
                 switch self {
-                case .play: try player.playback.play()
+                case .play: try player.play()
                 case .pause: player.playback.pause()
                 case .toggle:
                     if player.playback.state.transport == .playing {
                         player.playback.pause()
                     } else {
-                        try player.playback.play()
+                        try player.play()
                     }
                 case .next: try player.advance()
                 case .previous: try player.previous()

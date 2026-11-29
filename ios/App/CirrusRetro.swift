@@ -62,6 +62,9 @@ struct PlayerView: View {
 
     @ViewBuilder
     private var librarySections: some View {
+        NavigationLink(value: LibraryRoute.favorites) {
+            Label("Favorites", systemImage: "heart")
+        }
         if !model.catalog.collections.isEmpty {
             Section("Collections") {
                 ForEach(model.catalog.collections) { collection in
@@ -155,6 +158,8 @@ private struct LibraryDestination: View {
             }
         case .imports:
             individualImports
+        case .favorites:
+            FavoritesView(model: model, showPlayback: showPlayback)
         case .recording(let id):
             RecordingView(model: model, id: id, showPlayback: showPlayback)
         }
@@ -194,15 +199,44 @@ private struct PackageTrackRow: View {
     let showPlayback: () -> Void
 
     var body: some View {
-        TrackRow(title: track.title, subtitle: subtitle,
-                 transport: model.player.transport(recordingID: collection.recordingID(for: track),
-                                                   track: track.playerIndex, generation: collection.generation)) {
-            model.selectPackageTrack(collection: collection.id, track: track.id, enqueue: false)
-            showPlayback()
-        } enqueue: {
-            model.selectPackageTrack(collection: collection.id, track: track.id, enqueue: true)
+        LibraryTrackRow(model: model, identity: .package(collection: collection.id, track: track.id),
+                        recordingID: collection.recordingID(for: track), track: track.playerIndex,
+                        generation: collection.generation, title: track.title,
+                        subtitle: subtitle, showPlayback: showPlayback)
+    }
+}
+
+private struct FavoritesView: View {
+    @ObservedObject var model: PlayerModel
+    let showPlayback: () -> Void
+
+    var body: some View {
+        List {
+            if model.favoriteIDs.isEmpty {
+                ContentUnavailableView("No favorites", systemImage: "heart")
+            }
+            ForEach(model.favoriteIDs, id: \.self) { identity in
+                if let (recording, track) = model.resolveTrack(identity) {
+                    LibraryTrackRow(model: model, identity: identity, recordingID: recording.id,
+                                    track: track, generation: recording.generation, title: recording.title,
+                                    subtitle: recording.packageAlbum ?? "Track \(track + 1)", showPlayback: showPlayback)
+                } else {
+                    HStack {
+                        LibraryTitle(title: "Track unavailable", subtitle: unavailableDetails(for: identity))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        FavoriteButton(model: model, identity: identity, title: "unavailable track")
+                    }
+                }
+            }
         }
-        .disabled(model.busy)
+        .navigationTitle("Favorites")
+    }
+
+    private func unavailableDetails(for identity: TrackIdentity) -> String {
+        switch identity {
+        case .package(let collection, let track): "\(collection) · \(track)"
+        case .imported(_, let track): "Individual Imports · Track \(track + 1)"
+        }
     }
 }
 
@@ -248,12 +282,40 @@ private struct CollectionView: View {
     }
 }
 
-private struct TrackRow: View {
+private struct FavoriteButton: View {
+    @ObservedObject var model: PlayerModel
+    let identity: TrackIdentity
+    let title: String
+
+    var body: some View {
+        let isFavorite = model.favoriteIDs.contains(identity)
+        Button {
+            model.toggleFavorite(identity)
+        } label: {
+            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(isFavorite ? "Remove \(title) from Favorites" : "Add \(title) to Favorites")
+        .accessibilityValue(isFavorite ? "Favorited" : "")
+    }
+}
+
+private struct LibraryTrackRow: View {
+    @ObservedObject var model: PlayerModel
+    let identity: TrackIdentity
+    let recordingID: Recording.ID
+    let track: Int
+    let generation: UUID?
+
     let title: String
     var subtitle: String? = nil
-    let transport: PlaybackState.Transport?
-    let play: () -> Void
-    let enqueue: () -> Void
+    let showPlayback: () -> Void
+
+    private var transport: PlaybackState.Transport? {
+        model.player.transport(recordingID: recordingID, track: track, generation: generation)
+    }
 
     private var symbol: String {
         switch transport {
@@ -274,7 +336,10 @@ private struct TrackRow: View {
 
     var body: some View {
         HStack {
-            Button(action: play) {
+            Button {
+                model.chooseTrack(identity, enqueue: false)
+                showPlayback()
+            } label: {
                 Label {
                     LibraryTitle(title: title, subtitle: subtitle)
                 } icon: {
@@ -288,7 +353,9 @@ private struct TrackRow: View {
             .accessibilityHint(subtitle ?? "")
             .accessibilityValue(transport?.rawValue ?? "")
 
-            Button(action: enqueue) {
+            Button {
+                model.chooseTrack(identity, enqueue: true)
+            } label: {
                 Image(systemName: "text.badge.plus")
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
@@ -296,7 +363,10 @@ private struct TrackRow: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("Add \(title) to queue")
             .accessibilityHint(subtitle ?? "")
+
+            FavoriteButton(model: model, identity: identity, title: title)
         }
+        .disabled(model.busy)
     }
 }
 
@@ -319,14 +389,9 @@ private struct RecordingView: View {
                 if item.available {
                     Section("Tracks") {
                         ForEach(0..<metadata.trackCount, id: \.self) { track in
-                            TrackRow(title: "Track \(track + 1)",
-                                     transport: model.player.transport(recordingID: item.id, track: track,
-                                                                       generation: nil)) {
-                                model.play(item, track: track)
-                                showPlayback()
-                            } enqueue: {
-                                model.enqueue(item, track: track)
-                            }
+                            LibraryTrackRow(model: model, identity: .imported(recording: item.id, track: track),
+                                            recordingID: item.id, track: track, generation: nil,
+                                            title: "Track \(track + 1)", showPlayback: showPlayback)
                         }
                     }
                     .disabled(model.busy)
@@ -350,7 +415,14 @@ private struct NowPlayingView: View {
         List {
             if let recording = snapshot.recording {
                 Section("Now Playing") {
-                    Text(verbatim: recording.title)
+                    HStack {
+                        Text(verbatim: recording.title)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        FavoriteButton(model: model, identity: TrackIdentity(recording: recording, track: playback.track),
+                                       title: recording.collectionID == nil
+                                       ? "\(recording.title), track \(playback.track + 1)" : recording.title)
+                            .disabled(model.busy)
+                    }
                     if recording.collectionID == nil {
                         Picker("Track", selection: Binding(get: { playback.track }, set: model.select)) {
                             ForEach(0..<playback.count, id: \.self) { track in
@@ -377,11 +449,24 @@ private struct NowPlayingView: View {
                 }
             }
             if let message = snapshot.message { Text(message) }
+            Section("Listening Controls") {
+                Toggle("Shuffle", isOn: Binding(get: { model.player.shuffle }, set: model.setShuffle))
+                Picker("Repeat", selection: Binding(get: { model.player.repeatMode }, set: model.setRepeatMode)) {
+                    ForEach(RepeatMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+            }
             Section("Up Next") {
+                if snapshot.canAdvance {
+                    Button("Play Next", action: model.next).disabled(model.busy)
+                }
+                if snapshot.canGoBack {
+                    Button("Play Previous", action: model.previous).disabled(model.busy)
+                }
                 if snapshot.upcoming.isEmpty {
                     Text("Queue is empty").foregroundStyle(.secondary)
                 } else {
-                    Button("Play Next", action: model.next).disabled(model.busy)
                     ForEach(snapshot.upcoming) { item in
                         LibraryTitle(title: item.recording.title,
                                      subtitle: item.recording.packageAlbum ?? "Track \(item.track + 1)")

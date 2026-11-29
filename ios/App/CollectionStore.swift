@@ -123,6 +123,6 @@ struct CollectionStore {
             .appendingPathComponent(entry.sha256)
         return Recording(id: collection.recordingID(for: track), fileName: track.file, metadata: info,
                          url: url, available: true, packageHash: entry.sha256, packageTitle: track.title,
-                         collectionID: collection.id, generation: collection.generation, packageAlbum: album)
+                         packageTrackID: track.id, collectionID: collection.id, generation: collection.generation, packageAlbum: album)
     }
 }

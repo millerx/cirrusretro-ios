@@ -5,6 +5,7 @@ enum LibraryRoute: Hashable {
     case game(collection: String, id: String)
     case soundtrack(collection: String, id: String)
     case imports
+    case favorites
     case recording(Recording.ID)
 }
 
@@ -73,10 +74,12 @@ struct LibrarySearchResult: Identifiable {
 struct LibraryCatalog {
     let collections: [InstalledCollection]
     let packages: [String: CollectionCatalog]
+    private let recordingsByID: [Recording.ID: Recording]
     private let entries: [LibrarySearchResult]
 
     init(collections: [InstalledCollection] = [], recordings: [Recording] = []) {
         self.collections = collections
+        recordingsByID = Dictionary(uniqueKeysWithValues: recordings.map { ($0.id, $0) })
         packages = Dictionary(uniqueKeysWithValues: collections.map { ($0.id, CollectionCatalog($0)) })
         var entries: [LibrarySearchResult] = []
         for collection in collections {
@@ -100,6 +103,21 @@ struct LibraryCatalog {
                                             item.fileName, item.metadata.format.rawValue]))
         }
         self.entries = entries
+    }
+
+    func resolveTrack(_ id: TrackIdentity, collections: CollectionStore) -> (recording: Recording, track: Int)? {
+        switch id {
+        case .package(let collection, let trackID):
+            guard let package = packages[collection], let track = package.tracks[trackID],
+                  let item = collections.recording(track.manifest, in: package.collection,
+                                                   inventory: package.inventory,
+                                                   album: track.soundtrack.manifest.title) else { return nil }
+            return (item, track.manifest.playerIndex)
+        case .imported(let id, let track):
+            guard let item = recordingsByID[id], item.available,
+                  (0..<item.metadata.trackCount).contains(track) else { return nil }
+            return (item, track)
+        }
     }
 
     func search(_ query: String) -> [LibrarySearchResult] {
