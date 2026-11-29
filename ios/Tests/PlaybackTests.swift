@@ -360,7 +360,7 @@ final class PlaybackTests: XCTestCase {
         let replayed = expectation(description: "latest replay requested primacy")
         var release: CheckedContinuation<Void, Never>?
         var events: [String] = []
-        requests.submit {
+        requests.submit { _ in
             events.append("initial")
             await withCheckedContinuation { continuation in
                 release = continuation
@@ -371,9 +371,9 @@ final class PlaybackTests: XCTestCase {
         }
         await fulfillment(of: [began], timeout: 3)
         requests.cancel()
-        requests.submit { events.append("superseded replay") }
+        requests.submit { _ in events.append("superseded replay") }
         requests.cancel()
-        requests.submit {
+        requests.submit { _ in
             events.append("latest replay")
             replayed.fulfill()
         }
@@ -381,6 +381,29 @@ final class PlaybackTests: XCTestCase {
         release?.resume()
         await fulfillment(of: [replayed], timeout: 3)
         XCTAssertEqual(events, ["initial", "retired", "latest replay"])
+    }
+
+    @MainActor
+    func testForegroundRecoveryKeepsLatestPlaybackStartWhilePromotionIsOutstanding() async {
+        let requests = MediaPrimaryRequests()
+        let began = expectation(description: "first request is in flight")
+        let retried = expectation(description: "latest request ran")
+        var release: CheckedContinuation<Void, Never>?
+        requests.submit { _ in
+            await withCheckedContinuation { continuation in
+                release = continuation
+                began.fulfill()
+            }
+            XCTAssertFalse(Task.isCancelled)
+        }
+        await fulfillment(of: [began], timeout: 3)
+        requests.submit(playbackStarted: true) { _ in XCTFail("superseded request ran") }
+        requests.submit { playbackStarted in
+            XCTAssertTrue(playbackStarted, "foreground activation must preserve an outstanding playback start")
+            retried.fulfill()
+        }
+        release?.resume()
+        await fulfillment(of: [retried], timeout: 3)
     }
 
     @MainActor

@@ -16,27 +16,27 @@ protocol MediaPresentation: AnyObject {
 // have already published their respective metadata.
 @MainActor
 final class MediaPrimaryRequests {
-    typealias Request = @MainActor () async -> Void
+    typealias Request = @MainActor (_ playbackStarted: Bool) async -> Void
     private var current: Task<Void, Never>?
-    private var pending: Request?
+    private var pending: (playbackStarted: Bool, request: Request)?
 
     func cancel() {
         pending = nil
         current?.cancel()
     }
 
-    func submit(_ request: @escaping Request) {
-        if let current {
-            if current.isCancelled { pending = request }
+    func submit(playbackStarted: Bool = false, _ request: @escaping Request) {
+        if current != nil {
+            pending = (playbackStarted || pending?.playbackStarted == true, request)
             return
         }
         current = Task { [weak self] in
-            if !Task.isCancelled { await request() }
+            if !Task.isCancelled { await request(playbackStarted) }
             guard let self else { return }
             self.current = nil
             if let next = self.pending {
                 self.pending = nil
-                self.submit(next)
+                self.submit(playbackStarted: next.playbackStarted, next.request)
             }
         }
     }
@@ -117,9 +117,9 @@ final class NativeNowPlaying: MediaPresentation {
         guard let session, transport == .playing else { return }
         // Replay explicitly presents the new session. The framework can report
         // primary ownership before the Lock Screen has adopted that session.
-        guard playbackStarted || !session.isSystemPrimary else { return }
-        primaryRequests.submit { [weak self, weak session] in
-            guard let self, let session, self.session === session, self.transport == .playing else { return }
+        primaryRequests.submit(playbackStarted: playbackStarted) { [weak self, weak session] start in
+            guard let self, let session, self.session === session, self.transport == .playing,
+                  start || !session.isSystemPrimary else { return }
             do {
                 if UIApplication.shared.applicationState == .background {
                     try await session.requestToBecomeApplicationPrimary()
