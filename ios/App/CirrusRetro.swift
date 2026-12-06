@@ -79,7 +79,7 @@ struct PlayerView: View {
             NavigationLink("Individual Imports", value: LibraryRoute.imports)
         }
         if model.recordings.isEmpty && model.catalog.collections.isEmpty && !model.busy {
-            Text("Import a cirruspack, NSF, SPC or VGM file to start your library.")
+            Text("Import a cirruspack, NSF, NSFe, SPC or VGM file to start your library.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -220,7 +220,7 @@ private struct FavoritesView: View {
                 if let (recording, track) = model.resolveTrack(identity) {
                     LibraryTrackRow(model: model, identity: identity, recordingID: recording.id,
                                     track: track, generation: recording.generation, title: recording.title,
-                                    subtitle: recording.packageAlbum ?? "Track \(track + 1)", showPlayback: showPlayback)
+                                    subtitle: recording.packageAlbum ?? recording.metadata.trackName(track), showPlayback: showPlayback)
                 } else {
                     HStack {
                         LibraryTitle(title: "Track unavailable", subtitle: unavailableDetails(for: identity))
@@ -382,16 +382,19 @@ private struct RecordingView: View {
                 Section("Recording") {
                     LabeledContent("File", value: item.fileName)
                     LabeledContent("Format", value: metadata.format.rawValue)
+                    if let ripper = metadata.ripper, !ripper.isEmpty { LabeledContent("Ripper", value: ripper) }
                     if !metadata.artist.isEmpty { LabeledContent("Artist", value: metadata.artist) }
                     if !metadata.copyright.isEmpty { LabeledContent("Copyright", value: metadata.copyright) }
                 }
                 if let message = model.player.message { Text(message) }
                 if item.available {
                     Section("Tracks") {
-                        ForEach(0..<metadata.trackCount, id: \.self) { track in
+                        ForEach(metadata.displayOrder, id: \.self) { track in
                             LibraryTrackRow(model: model, identity: .imported(recording: item.id, track: track),
                                             recordingID: item.id, track: track, generation: nil,
-                                            title: "Track \(track + 1)", showPlayback: showPlayback)
+                                            title: metadata.trackName(track),
+                                            subtitle: metadata.soundEffects?.contains(track) == true ? "Sound effect" : nil,
+                                            showPlayback: showPlayback)
                         }
                     }
                     .disabled(model.busy)
@@ -454,8 +457,8 @@ private struct NowPlayingView: View {
                     }
                     if recording.collectionID == nil {
                         Picker("Track", selection: Binding(get: { playback.track }, set: model.select)) {
-                            ForEach(0..<playback.count, id: \.self) { track in
-                                Text("\(track + 1) of \(playback.count)").tag(track)
+                            ForEach(recording.metadata.displayOrder, id: \.self) { track in
+                                Text(recording.metadata.trackLabel(track) ?? "\(track + 1) of \(playback.count)").tag(track)
                             }
                         }
                     } else {
@@ -472,8 +475,10 @@ private struct NowPlayingView: View {
                         }
                         .accessibilityIdentifier("playback-status")
                     if let duration = playback.duration {
-                        PlaybackScrubber(playback: playback, duration: duration, commit: model.seek)
-                            .id(playback.playbackID)
+                        if duration > 0 {
+                            PlaybackScrubber(playback: playback, duration: duration, commit: model.seek)
+                                .id(playback.playbackID)
+                        }
                         LabeledContent("Elapsed / Total") {
                             Text("\(Duration.seconds(Int(playback.elapsed)).formatted(.time(pattern: .minuteSecond))) / \(Duration.seconds(Int(duration)).formatted(.time(pattern: .minuteSecond)))")
                                 .monospacedDigit()
@@ -508,7 +513,7 @@ private struct NowPlayingView: View {
                 } else {
                     ForEach(snapshot.upcoming) { item in
                         LibraryTitle(title: item.recording.title,
-                                     subtitle: item.recording.packageAlbum ?? "Track \(item.track + 1)")
+                                     subtitle: item.recording.packageAlbum ?? item.recording.metadata.trackName(item.track))
                         .swipeActions {
                             Button("Remove", role: .destructive) { model.dequeue(item.id) }
                         }

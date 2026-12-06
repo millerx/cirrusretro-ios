@@ -16,7 +16,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | 5C · Track duration and playback policies | 0.5.2 |
 | 5D · Shuffle, repeat and favorites | 0.5.3 |
 | Maintenance · Media and seeking | 0.5.4 |
-| 5E · NES integration | 0.5.5 |
+| 5E · NES playback compatibility | 0.5.5 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
@@ -88,5 +88,5 @@ See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow
 | M5C · Track duration and playback policies (complete) | 0.5.2 | Prefer curated timing when available, then reliable emulator metadata, then fallback. Known loops: intro plus two loops followed by 5-second fade. Finite tracks: natural end. Unknown: 180 seconds followed by 5-second fade. Advance queue automatically; show elapsed and planned total duration. Preserve v1 compatibility; coordinate any future curated timing contract with Builder. Owner accepted TestFlight 0.5.2 (14) on iPhone and [PR #12](https://github.com/millerx/cirrusretro-ios/pull/12) merged. See the [iPhone checks and timing evidence](docs/milestone-5c.md). |
 | M5D · Shuffle, repeat and favorites (complete) | 0.5.3 | Shuffle the active queue, add Off, All and One repeat modes, and play or queue tracks from Favorites. Owner accepted 0.5.3 (15) on iPhone and [PR #13](https://github.com/millerx/cirrusretro-ios/pull/13) merged. |
 | Maintenance · Media and seeking | 0.5.4 | Restore system media controls across Stop and Play. Scrub in the app, Control Center and Lock Screen. Verify each enabled profile with [original fixtures and iPhone checks](docs/media-seeking.md). |
-| M5E · NES integration (proposed) | 0.5.5 | Accept a privately curated real NES collection across both projects, including scale and revision behavior. |
+| M5E · NES playback compatibility (in verification) | 0.5.5 | Native NSF and NSFe individual playback, native subsong identity, expansion audio, track timing and private compatibility checks. [Profiles and physical acceptance](docs/nes-compatibility.md). Package v2 integration is deferred. |
 | M6 · UI polish (proposed) | 0.6.0 | Refine the verified library and playback experience. |
