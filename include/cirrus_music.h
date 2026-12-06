@@ -18,7 +18,7 @@ enum {
     CR_MUSIC_MAX_RENDER_FRAMES = 4096
 };
 
-typedef enum { CR_FORMAT_NSF, CR_FORMAT_SPC, CR_FORMAT_VGM } cr_format;
+typedef enum { CR_FORMAT_NSF, CR_FORMAT_SPC, CR_FORMAT_VGM, CR_FORMAT_NSFE } cr_format;
 
 typedef struct {
     cr_format format;
@@ -36,6 +36,18 @@ typedef struct {
 const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out);
 /* Copies metadata into caller storage, independent of the handle's lifetime. */
 const char *cr_music_get_info(const cr_music *music, cr_music_info *out);
+
+/* Native NSFe labels and full album credit fields. Owned by the handle until
+   close. Missing fields and non-NSFe handles yield NULL. Indices are native,
+   zero-based subsongs regardless of an embedded playlist. */
+const char *cr_music_track_label(const cr_music *music, unsigned track);
+/* Library display order lists each native subsong once, starting with first
+   occurrence in plst, then omitted subsongs. Returns -1 for invalid rows. */
+int cr_music_native_at(const cr_music *music, unsigned row);
+int cr_music_is_sound_effect(const cr_music *music, unsigned native);
+typedef enum { CR_ALBUM_TITLE, CR_ALBUM_ARTIST, CR_ALBUM_COPYRIGHT, CR_ALBUM_RIPPER } cr_album_field;
+const char *cr_music_album_text(const cr_music *music, cr_album_field field);
+
 /* Timing evidence in 44,100 Hz frames, independent of the decoder's render
    limit. FINITE uses body_frames and an optional authored ending fade.
    LOOP uses body_frames for the intro and loop_frames for one full lap. */

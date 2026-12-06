@@ -17,7 +17,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 
 ## Direction
 
-Native SwiftUI for iPhone; portable C/C++ emulation behind a C API; AVAudioEngine playback; offline file import and library; background playback and system media controls. The player recognizes raw NSF, SPC and supported Sega VGM streams by their contents.
+Native SwiftUI for iPhone; portable C/C++ emulation behind a C API; AVAudioEngine playback; offline file import and library; background playback and system media controls. The player recognizes raw NSF, native NSFe, SPC and supported Sega VGM streams by their contents.
 
 Development is intended to use Codex Cloud, GitHub and hosted macOS CI, preferably Xcode Cloud for distribution. No backend is planned.
 
@@ -36,7 +36,7 @@ The tests generate an original two-track NSF. The last command renders its lower
 
 ## Status and licensing
 
-The original CLI handles raw NSF v1 with the base NES APU. The portable music API and iPhone player also handle SPC and VGM. The project license awaits owner approval. The dependency audit permits private builds and personal device use with the patched engine. Sharing a binary with a friend through TestFlight requires a separate licensing review. Upstream components retain their licenses and notices. Use music or ROMs only with appropriate rights.
+The original CLI handles raw NSF v1 with the base NES APU. The portable music API and iPhone player also handle [native NSFe and the verified NES profiles](docs/nes-compatibility.md), SPC and VGM. The project license awaits owner approval. The dependency audit permits private builds and personal device use with the patched engine. Sharing a binary with a friend through TestFlight requires a separate licensing review. Upstream components retain their licenses and notices. Use music or ROMs only with appropriate rights.
 
 See the [Milestone 1 audit, design and test record](docs/milestone-1.md), [roadmap](ROADMAP.md), [milestone workflow](docs/milestone-workflow.md) and [engineering instructions](AGENTS.md).
 
@@ -46,7 +46,7 @@ Cirrus Retro 0.4.1 requires iOS 26.0 or later and builds with the iOS 27 SDK on 
 
 Milestone 2 is merged; the owner confirmed TestFlight installation and playback of two NSF tracks on iPhone. iPad-specific development is deferred.
 
-In Library, tap **+** to import one or more NSF, SPC or supported VGM files from Files. The app saves local copies for offline use and detects duplicates by file contents. Existing installations automatically bring their previous saved recording into the library. Search by title, artist, copyright, filename or format. Open a recording to play a track or add it to the queue. In Playback, use **Play Next** to start the queue or skip ahead. Tracks also advance automatically when playback finishes. The queue lasts for the current app session. Swipe a recording in Library to remove the app’s copy and its queued tracks. See the [supported formats, dependency audit and personal iPhone checks](docs/milestone-3a.md). The hosted macOS workflow builds for device and runs simulator tests without Apple signing credentials. See the [native build, playback design and personal installation guide](docs/milestone-2.md).
+In Library, tap **+** to import one or more NSF, NSFe, SPC or supported VGM files from Files. The app saves local copies for offline use and detects duplicates by file contents. Existing installations automatically bring their previous saved recording into the library. Search by title, artist, copyright, filename or format. Open a recording to play a track or add it to the queue. In Playback, use **Play Next** to start the queue or skip ahead. Tracks also advance automatically when playback finishes. The queue lasts for the current app session. Swipe a recording in Library to remove the app’s copy and its queued tracks. See the [supported formats, dependency audit and personal iPhone checks](docs/milestone-3a.md). The hosted macOS workflow builds for device and runs simulator tests without Apple signing credentials. See the [native build, playback design and personal installation guide](docs/milestone-2.md).
 
 ### Native playback on iPhone
 

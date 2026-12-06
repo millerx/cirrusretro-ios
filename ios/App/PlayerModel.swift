@@ -19,14 +19,11 @@ struct PlayerSnapshot {
 
     var mediaTitle: String {
         guard let recording else { return "" }
-        if recording.collectionID == nil && playback.count > 1 {
-            return "\(recording.title) · Track \(playback.track + 1)"
-        }
-        return recording.title
+        return recording.mediaTitle(track: playback.track)
     }
 
-    var canAdvance: Bool { !upcoming.isEmpty || canRepeatQueue || (recording?.collectionID == nil && playback.track + 1 < playback.count) }
-    var canGoBack: Bool { hasPrevious || (recording?.collectionID == nil && playback.track > 0) }
+    var canAdvance: Bool { !upcoming.isEmpty || canRepeatQueue || recording?.neighbor(of: playback.track, offset: 1) != nil }
+    var canGoBack: Bool { hasPrevious || recording?.neighbor(of: playback.track, offset: -1) != nil }
 
     func transport(recordingID: Recording.ID, track: Int, generation: UUID?) -> PlaybackState.Transport? {
         guard let recording, recording.id == recordingID, recording.generation == generation,
@@ -195,7 +192,7 @@ final class LibraryPlayer {
 
     private func completed() throws {
         if repeatMode == .one {
-            try playback.play()
+            if playback.state.duration != 0 { try playback.play() }
         } else {
             try next()
         }
@@ -237,6 +234,9 @@ final class LibraryPlayer {
     private func startQueuedTrack(_ item: QueuedTrack) throws -> Error? {
         do {
             try load(item)
+            if playback.state.duration == 0 {
+                return PlayerFailure("This subsong has an authored duration of zero.")
+            }
         } catch {
             return error
         }
@@ -252,8 +252,8 @@ final class LibraryPlayer {
     func advance() throws {
         if !upcoming.isEmpty || canRepeatQueue {
             try next()
-        } else if let recording, recording.collectionID == nil, playback.state.track + 1 < playback.state.count {
-            try play(recording, track: playback.state.track + 1)
+        } else if let recording, let track = recording.neighbor(of: playback.state.track, offset: 1) {
+            try play(recording, track: track)
         }
     }
 
@@ -264,8 +264,8 @@ final class LibraryPlayer {
             previous = last
             try start(previous)
             history.removeLast()
-        } else if let current, current.recording.collectionID == nil, current.track > 0 {
-            previous = QueuedTrack(recording: current.recording, track: current.track - 1)
+        } else if let current, let track = current.recording.neighbor(of: current.track, offset: -1) {
+            previous = QueuedTrack(recording: current.recording, track: track)
             try start(previous)
         } else {
             return

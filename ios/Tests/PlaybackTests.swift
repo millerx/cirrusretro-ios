@@ -739,6 +739,22 @@ final class PlaybackTests: XCTestCase {
         }
     }
 
+    func testNativeSubsongIdentitySurvivesPlaylistOrderAndReload() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = MusicLibrary(applicationSupport: root)
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "native", withExtension: "nsfe",
+                                                           subdirectory: "Timing"))
+        let saved = try library.add(Data(contentsOf: url), fileName: "pair.nsfe").recording
+        let item = try XCTUnwrap(library.contents().recordings.first)
+        XCTAssertEqual(item.metadata.displayOrder, [1, 0])
+        XCTAssertEqual(item.neighbor(of: 1, offset: 1), 0)
+        XCTAssertEqual(item.neighbor(of: 0, offset: -1), 1)
+        XCTAssertEqual(item.mediaTitle(track: 0), "Low")
+        XCTAssertEqual(item.mediaTitle(track: 1), "High")
+        XCTAssertEqual(TrackIdentity(recording: item, track: 0), .imported(recording: saved.id, track: 0))
+    }
+
     func testPlayingAndPausedSeekForEveryProfile() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -746,7 +762,8 @@ final class PlaybackTests: XCTestCase {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
         for name in ["unknown.nsf", "brr.spc", "finite.vgm", "loop-cue.vgm", "fm-cue.vgm",
-                     "dac-loop.vgm", "stereo.vgm", "mixed.vgm"] {
+                     "dac-loop.vgm", "stereo.vgm", "mixed.vgm", "native.nsfe", "mmc5.nsfe",
+                     "sunsoft.nsfe", "legacy.nsf"] {
             let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: nil,
                                                                subdirectory: "Timing"))
             let item = try library.add(Data(contentsOf: url), fileName: name).recording

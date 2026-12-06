@@ -1,12 +1,14 @@
 #include "cirrus_music.h"
 #include "cirrus_nsf.h"
 #include "vgm.h"
+#include "nsfe.h"
 #include <gme/gme.h>
 #include <stdlib.h>
 #include <string.h>
 
 struct cr_nsf {
     Music_Emu *emu;
+    cr_nsfe_tags *tags;
     cr_music_info info;
     cr_track_timing timing;
     int playing;
@@ -22,7 +24,11 @@ static const char *validate_nsf(const uint8_t *b, size_t size, size_t *engine_si
 {
     if (!b || size <= 128 || size > CR_NSF_MAX_BYTES)
         return "NSF size outside supported range";
-    if (memcmp(b, "NESM\x1a", 5) || b[5] != 1)
+    /* Legacy 0xff is an invalid version marker observed on otherwise v1
+       flat NTSC data. Never infer v1 from arbitrary future versions. */
+    int legacy = b[5] == 0xff && !memcmp(b + 112, "\0\0\0\0\0\0\0\0", 8) &&
+                 !memcmp(b + 122, "\0\0\0\0\0\0", 6);
+    if (memcmp(b, "NESM\x1a", 5) || (b[5] != 1 && !legacy))
         return "expected a raw NSF version 1 file";
     if (!b[6] || !b[7] || b[7] > b[6])
         return "invalid NSF track count or start track";
@@ -89,6 +95,7 @@ const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
     cr_music_info info = {.frame_limit = CR_MUSIC_MAX_TRACK_FRAMES};
     cr_track_timing timing = {0};
     size_t engine_size = size;
+    cr_nsfe_tags *tags = NULL;
     if (memcmp(bytes, "NESM", 4) == 0) {
         const char *error = validate_nsf(bytes, size, &engine_size);
         if (error)
@@ -99,6 +106,18 @@ const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
         memcpy(info.title, bytes + 14, 32);
         memcpy(info.artist, bytes + 46, 32);
         memcpy(info.copyright, bytes + 78, 32);
+    } else if (!memcmp(bytes, "NSFE", 4)) {
+        tags = calloc(1, sizeof *tags);
+        if (!tags) return "out of memory";
+        const char *error = cr_read_nsfe(bytes, size, &info, tags);
+        if (error) {
+            free(tags);
+            return error;
+        }
+        info.format = CR_FORMAT_NSFE;
+        memcpy(info.title, tags->auth[0], 32);
+        memcpy(info.artist, tags->auth[1], 32);
+        memcpy(info.copyright, tags->auth[2], 32);
     } else if (memcmp(bytes, "SNES", 4) == 0) {
         static const char signature[] = "SNES-SPC700 Sound File Data v0.30\x1a\x1a";
         if (size < 0x10180 || memcmp(bytes, signature, sizeof signature - 1) ||
@@ -135,11 +154,22 @@ const char *cr_music_open(const uint8_t *bytes, size_t size, cr_music **out)
     }
 
     cr_music *music = calloc(1, sizeof *music);
-    if (!music)
+    if (!music) {
+        free(tags);
         return "out of memory";
+    }
+    music->tags = tags;
     if (gme_open_data(bytes, (long)engine_size, &music->emu, CR_MUSIC_RATE)) {
+        free(tags);
         free(music);
         return "engine could not load music file";
+    }
+    if (tags) {
+        gme_clear_playlist(music->emu);
+        if ((unsigned)gme_track_count(music->emu) != info.track_count || gme_warning(music->emu)) {
+            cr_music_close(music);
+            return "engine could not enumerate native NSFe subsongs";
+        }
     }
     gme_ignore_silence(music->emu, 1);
     gme_set_autoload_playback_limit(music->emu, 0);
@@ -171,19 +201,67 @@ const char *cr_music_get_timing(const cr_music *music, unsigned track, cr_track_
 {
     if (!music || !out || track >= music->info.track_count)
         return "invalid track timing request";
-    /* VGM and SPC have one track. Every supported NSF v1 subsong lacks timing. */
     *out = music->timing;
+    if (music->tags) {
+        int32_t body = music->tags->tracks[track].body_ms;
+        int32_t fade = music->tags->tracks[track].fade_ms;
+        if (body >= 0 || fade >= 0) {
+            out->kind = CR_TIMING_FINITE;
+            out->body_frames = ((uint64_t)(body >= 0 ? body : 180000) * CR_MUSIC_RATE + 500) / 1000;
+            out->fade_frames = ((uint64_t)(fade >= 0 ? fade : 5000) * CR_MUSIC_RATE + 500) / 1000;
+        }
+    }
     return NULL;
+}
+
+const char *cr_music_track_label(const cr_music *music, unsigned track)
+{
+    if (!music || !music->tags || track >= music->info.track_count) return NULL;
+    const char *label = music->tags->tracks[track].label;
+    return *label ? label : NULL;
+}
+
+int cr_music_native_at(const cr_music *music, unsigned row)
+{
+    if (!music || row >= music->info.track_count) return -1;
+    return music->tags ? music->tags->order[row] : (int)row;
+}
+
+int cr_music_is_sound_effect(const cr_music *music, unsigned native)
+{
+    return music && music->tags && native < music->info.track_count && music->tags->sound_effect[native];
+}
+
+const char *cr_music_album_text(const cr_music *music, cr_album_field field)
+{
+    if (!music || !music->tags || (unsigned)field > CR_ALBUM_RIPPER) return NULL;
+    const char *label = music->tags->auth[field];
+    return *label ? label : NULL;
+}
+
+/* The C API returns static diagnostics even after a handle is closed. */
+static const char *engine_error(const char *err, const char *fallback)
+{
+    static const char *const errors[] = {
+        "Invalid bank", "Emulation error (illegal instruction)", "NSF guest work limit",
+        "Unsupported MMC5 PCM", "Unsupported Sunsoft 5B noise or envelope"
+    };
+    if (err)
+        for (size_t i = 0; i < sizeof errors / sizeof errors[0]; ++i)
+            if (!strcmp(err, errors[i])) return errors[i];
+    return fallback;
 }
 
 const char *cr_music_select(cr_music *music, unsigned track)
 {
     if (!music || track >= music->info.track_count)
         return "track outside track range";
-    music->playing = !gme_start_track(music->emu, (int)track) && !gme_warning(music->emu);
+    const char *err = gme_start_track(music->emu, (int)track);
+    if (!err) err = gme_warning(music->emu);
+    music->playing = !err;
     music->track = track;
     music->frames_left = music->info.frame_limit;
-    return music->playing ? NULL : "engine could not start track";
+    return err ? engine_error(err, "engine could not start track") : NULL;
 }
 
 const char *cr_music_render(cr_music *music, int16_t *pcm, size_t frames)
@@ -194,9 +272,11 @@ const char *cr_music_render(cr_music *music, int16_t *pcm, size_t frames)
         return "invalid PCM buffer or frame count";
     if (frames > music->frames_left)
         return "render exceeds remaining track duration";
-    if (gme_play(music->emu, (int)frames * CR_MUSIC_CHANNELS, pcm) || gme_warning(music->emu)) {
+    const char *err = gme_play(music->emu, (int)frames * CR_MUSIC_CHANNELS, pcm);
+    if (!err) err = gme_warning(music->emu);
+    if (err) {
         music->playing = 0;
-        return "engine error during playback";
+        return engine_error(err, "engine error during playback");
     }
     music->frames_left -= (unsigned)frames;
     return NULL;
@@ -230,6 +310,7 @@ void cr_music_close(cr_music *music)
 {
     if (music) {
         gme_delete(music->emu);
+        free(music->tags);
         free(music);
     }
 }
@@ -240,7 +321,7 @@ const char *cr_nsf_open(const uint8_t *bytes, size_t size, cr_nsf **out)
     if (!out)
         return "missing output handle";
     *out = NULL;
-    if (!bytes || size < 5 || size > CR_NSF_MAX_BYTES || memcmp(bytes, "NESM\x1a", 5))
+    if (!bytes || size < 6 || size > CR_NSF_MAX_BYTES || bytes[5] != 1 || memcmp(bytes, "NESM\x1a", 5))
         return "expected a raw NSF version 1 file";
     return cr_music_open(bytes, size, out);
 }

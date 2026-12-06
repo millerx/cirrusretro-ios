@@ -1,0 +1,160 @@
+--- a/Nsf_Emu.cpp
++++ b/Nsf_Emu.cpp
+@@ -195,7 +195,8 @@
+ 	                        Nes_Vrc7_Apu::osc_count;
+ #endif
+ 
+-	apu_names.resize( count_total );
++	/* Cirrus Retro, 2026-11-26: propagate allocation failure. */
++	RETURN_ERR( apu_names.resize( count_total ) );
+ 
+ 	int count = 0;
+ 
+@@ -494,6 +495,13 @@
+ 
+ 			case Nes_Fme7_Apu::data_addr:
+ 				fme7->write_data( time(), data );
++				fme7_apu_state_t state;
++				fme7->save_state( &state );
++				for (int i = 0; i < 3; ++i) {
++					int level = state.regs[8+i] & 31;
++					if ((level & 16) || (level && !(state.regs[7] & (8 << i))))
++						set_warning("Unsupported Sunsoft 5B noise or envelope");
++				}
+ 				return;
+ 			}
+ 		}
+@@ -513,6 +521,8 @@
+ 		{
+ 			if ( (unsigned) (addr - mmc5->regs_addr) < mmc5->regs_size)
+ 			{
++				if ((addr == 0x5010 && (data & 0x81)) || (addr == 0x5011 && data))
++					set_warning("Unsupported MMC5 PCM");
+ 				mmc5->write_register( time(), addr, data );
+ 				return;
+ 			}
+@@ -618,8 +628,11 @@
+ blargg_err_t Nsf_Emu::run_clocks( blip_time_t& duration, int )
+ {
+ 	set_time( 0 );
++	unsigned dispatches = 0;
+ 	while ( time() < duration )
+ 	{
++		/* Cirrus Retro: bound untrusted CPU dispatch per audio quantum. */
++		if ( ++dispatches > 8192 ) return "NSF guest work limit";
+ 		nes_time_t end = min( (blip_time_t) next_play, duration );
+ 		end = min( end, time() + 32767 ); // allows CPU to use 16-bit time delta
+ 		if ( cpu::run( end ) )
+--- a/Nsfe_Emu.cpp
++++ b/Nsfe_Emu.cpp
+@@ -23,7 +23,7 @@
+ using std::min;
+ using std::max;
+ 
+-Nsfe_Info::Nsfe_Info() { playlist_disabled = false; }
++Nsfe_Info::Nsfe_Info() : info(), actual_track_count_(0), playlist_disabled(false) { }
+ 
+ Nsfe_Info::~Nsfe_Info() { }
+ 
+--- a/nes_cpu_io.h
++++ b/nes_cpu_io.h
+@@ -35,6 +35,7 @@
+ 		if ( (unsigned) (addr - Nes_Fds_Apu::io_addr) < Nes_Fds_Apu::io_size && fds )
+ 			return fds->read( time(), addr );
+ 
++		if (mmc5 && addr == 0x5015) return mmc5->read_status(time()) & 3;
+ 		i = addr - 0x5C00;
+ 		if ( (unsigned) i < mmc5->exram_size && mmc5 )
+ 			return mmc5->exram [i];
+@@ -82,10 +83,9 @@
+ 	unsigned bank = addr - bank_select_addr;
+ 	if ( bank < bank_count )
+ 	{
+-		int32_t offset = rom.mask_addr( data * (int32_t) bank_size );
+-		if ( offset >= rom.size() )
+-			set_warning( "Invalid bank" );
+-		cpu::map_code( (bank + 8) * bank_size, bank_size, rom.at_addr( offset ) );
++		int32_t offset = data * (int32_t) bank_size;
++		cpu::map_code( (bank + 8) * bank_size, bank_size,
++			offset < rom.size() ? rom.at_addr( offset ) : rom.unmapped() );
+ 		return;
+ 	}
+ 
+--- a/Nes_Cpu.cpp
++++ b/Nes_Cpu.cpp
+@@ -1020,10 +1020,34 @@
+ 	case 0x62: case 0x72: case 0x92: case 0xB2: case 0xD2:
+ 		goto stop;
+ 
++	case 0x87: // SAX zp
++		WRITE_LOW( data, a & x );
++		++pc;
++		goto loop;
++
++	case 0xBF: { // LAX abs,Y (NMOS 6502)
++		HANDLE_PAGE_CROSSING( data + y );
++		uint16_t addr = GET_ADDR() + y;
++		pc += 2;
++		FLUSH_TIME();
++		a = x = nz = READ( addr );
++		CACHE_TIME();
++		goto loop;
++	}
++	case 0xFF: { // ISC abs,X: increment memory, then SBC with original carry.
++		uint16_t addr = GET_ADDR() + x;
++		FLUSH_TIME();
++		data = READ( addr );
++		WRITE( addr, data ); // NMOS read-modify-write bus sequence
++		data = (uint8_t)(data + 1);
++		WRITE( addr, data );
++		CACHE_TIME();
++		data ^= 0xFF;
++		++pc;
++		goto adc_imm;
++	}
++
+ // Unimplemented
+-
+-	case 0xFF: // force 256-entry jump table for optimization purposes
+-		c |= 1;/*FALLTHRU*/
+ 	default:
+ 		check( (unsigned) opcode <= 0xFF );
+ 		// skip over proper number of bytes
+--- a/Nes_Fme7_Apu.cpp
++++ b/Nes_Fme7_Apu.cpp
+@@ -60,6 +60,7 @@
+ 						mode, vol_mode & 0x1F );
+ 		#endif
+ 
++		int direct = ((mode & 011) == 011 && !(vol_mode & 0x10)) ? volume : 0;
+ 		if ( (mode & 001) | (vol_mode & 0x10) )
+ 			volume = 0; // noise and envelope aren't supported
+ 
+@@ -79,6 +80,7 @@
+ 		if ( !phases [index] )
+ 			amp = 0;
+ 		{
++			amp += direct;
+ 			int delta = amp - oscs [index].last_amp;
+ 			if ( delta )
+ 			{
+--- a/Spc_Dsp.cpp
++++ b/Spc_Dsp.cpp
+@@ -195,7 +195,7 @@
+ #ifdef SPC_ISOLATED_ECHO_BUFFER
+ 	uint8_t* const echo_ram = m.echo_ram;
+ #endif
+-	uint8_t const* const dir = &ram [REG(dir) * 0x100];
++	int const dir = REG(dir) * 0x100; /* Cirrus Retro: wrap DSP directory reads. */
+ 	int const slow_gaussian = (REG(pmon) >> 1) | REG(non);
+ 	int const noise_rate = REG(flg) & 0x1F;
+ 
+@@ -248,7 +248,7 @@
+ 		int vbit = 1;
+ 		do
+ 		{
+-			#define SAMPLE_PTR(i) GET_LE16A( &dir [VREG(v_regs,srcn) * 4 + i * 2] )
++			#define SAMPLE_PTR(i) GET_LE16A( &ram [(dir + VREG(v_regs,srcn) * 4 + i * 2) & 0xffff] )
+ 
+ 			int brr_header = ram [v->brr_addr];
+ 			int kon_delay = v->kon_delay;
