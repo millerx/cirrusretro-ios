@@ -59,6 +59,9 @@ struct PackManifest: Codable, Equatable {
                 throw PlayerFailure("Package inventory or payload checksum is invalid")
             }
             let ext = String(file.path.suffix(3))
+            if ext == "nsf", payload.count <= 5 || payload[5] != 1 {
+                throw PlayerFailure("Package v1 requires an NSF v1 header")
+            }
             if ext == "vgm" {
                 try payload.withUnsafeBytes { buffer in
                     if let error = cr_check_pack_vgm(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count) {

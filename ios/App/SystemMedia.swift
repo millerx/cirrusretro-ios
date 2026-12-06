@@ -236,12 +236,12 @@ final class SystemMedia {
     private static func info(for state: PlaybackState, recording: Recording?) -> [String: Any]? {
         guard let recording, state.transport != .stopped else { return nil }
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: recording.title,
+            MPMediaItemPropertyTitle: recording.mediaTitle(track: state.track),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: state.elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: state.transport == .playing && !state.seeking ? 1.0 : 0.0
         ]
         if recording.collectionID == nil {
-            if state.count > 1 { info[MPMediaItemPropertyTitle] = "\(recording.title) · Track \(state.track + 1)" }
+            if recording.metadata.trackLabel(state.track) != nil { info[MPMediaItemPropertyAlbumTitle] = recording.title }
             info[MPMediaItemPropertyAlbumTrackNumber] = state.track + 1
             info[MPMediaItemPropertyAlbumTrackCount] = state.count
         } else if let album = recording.packageAlbum {

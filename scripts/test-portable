@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Run the same portable targets on a local Mac or Linux checkout.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+build="${1:-build}"
+if (($#)); then shift; fi
+cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "$@"
+cmake --build "$build" --parallel
+ctest --test-dir "$build" --output-on-failure --no-tests=error

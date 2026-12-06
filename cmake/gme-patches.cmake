@@ -1,47 +1,38 @@
-# Local patch to GME 0.6.5 (2026-11-26). Keep the fetched or offline source
-# checkout pristine. Compile corrected translation units alongside the
-# upstream sources, preserving its copyright notice and license.
-set(nsf_source "${game_music_emu_SOURCE_DIR}/gme/Nsf_Emu.cpp")
-file(SHA256 "${nsf_source}" source_hash)
-if(NOT source_hash STREQUAL "380857679b888e34a4ce17b2d47af0680de451fe7cbae51f9ee973be120a29a9")
-  message(FATAL_ERROR "NSF allocation patch requires the audited GME 0.6.5 source")
-endif()
-file(READ "${nsf_source}" nsf_code)
-string(REPLACE "apu_names.resize( count_total );"
-  "/* Cirrus Retro, 2026-11-26: propagate allocation failure. */\n\tRETURN_ERR( apu_names.resize( count_total ) );"
-  nsf_code "${nsf_code}")
-# GME runs guest code in ~50 ms emulated quanta even for a small PCM request.
-# Bound dispatches (including very short/custom play periods and bad opcodes).
-# Each CPU dispatch already has a 32767 guest-clock limit in this pinned file.
-string(REPLACE "while ( time() < duration )\n\t{"
-  "unsigned dispatches = 0;\n\twhile ( time() < duration )\n\t{\n\t\t/* Cirrus Retro: bound untrusted CPU dispatch per audio quantum. */\n\t\tif ( ++dispatches > 8192 ) return \"NSF guest work limit\";"
-  nsf_code "${nsf_code}")
-set(patched_nsf "${CMAKE_CURRENT_BINARY_DIR}/patched-gme/Nsf_Emu.cpp")
-file(CONFIGURE OUTPUT "${patched_nsf}" CONTENT "${nsf_code}" @ONLY)
-# The SNES DSP wraps sample-directory addresses in its 64 KiB address space.
-# A voice can change its sample number and directory page during playback.
-set(dsp_source "${game_music_emu_SOURCE_DIR}/gme/Spc_Dsp.cpp")
-file(SHA256 "${dsp_source}" dsp_hash)
-if(NOT dsp_hash STREQUAL "f42be04184870f10be655be786c26f254c49dbdaa4604a6b75132abf934e5da2")
-  message(FATAL_ERROR "SPC directory patch requires the audited GME 0.6.5 source")
-endif()
-file(READ "${dsp_source}" dsp_code)
-string(REPLACE "uint8_t const* const dir = &ram [REG(dir) * 0x100];"
-  "int const dir = REG(dir) * 0x100; /* Cirrus Retro: wrap DSP directory reads. */"
-  dsp_code "${dsp_code}")
-string(REPLACE "&dir [VREG(v_regs,srcn) * 4 + i * 2]"
-  "&ram [(dir + VREG(v_regs,srcn) * 4 + i * 2) & 0xffff]" dsp_code "${dsp_code}")
-set(patched_dsp "${CMAKE_CURRENT_BINARY_DIR}/patched-gme/Spc_Dsp.cpp")
-file(CONFIGURE OUTPUT "${patched_dsp}" CONTENT "${dsp_code}" @ONLY)
+# Only modify build-directory copies. Each translation unit and header below
+# is from the audited upstream pin and retains its original license notice.
+find_package(Git REQUIRED)
+set(patch_dir "${CMAKE_CURRENT_BINARY_DIR}/patched-gme")
+file(MAKE_DIRECTORY "${patch_dir}")
+function(copy_audited_gme name expected)
+  set(source "${game_music_emu_SOURCE_DIR}/gme/${name}")
+  file(SHA256 "${source}" actual)
+  if(NOT actual STREQUAL expected)
+    message(FATAL_ERROR "Player patch requires audited GME source: ${name}")
+  endif()
+  configure_file("${source}" "${patch_dir}/${name}" COPYONLY)
+endfunction()
+copy_audited_gme(Nsf_Emu.cpp 380857679b888e34a4ce17b2d47af0680de451fe7cbae51f9ee973be120a29a9)
+copy_audited_gme(Nsfe_Emu.cpp 194abdfe6db44fae07bde7cbaf6066c56712c131acc2a36d7d1a497108053b65)
+copy_audited_gme(nes_cpu_io.h 9b3156f00ce6651b744d09300f5f1061cf9d95fbdcaf4f35ed0f7ecba20f84f1)
+copy_audited_gme(Nes_Cpu.cpp fd8c98788f86a42ac75d2ad2fc2de07913e715e7bff87763cbe6166617e72542)
+copy_audited_gme(Nes_Fme7_Apu.cpp a29580d8431aa67e524bf5e12b661902c9dc7abddc8c5d496a581f6d3d1ef140)
+copy_audited_gme(Spc_Dsp.cpp f42be04184870f10be655be786c26f254c49dbdaa4604a6b75132abf934e5da2)
+
+set(patch "${CMAKE_CURRENT_LIST_DIR}/gme-player.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+  "${GIT_EXECUTABLE}" apply --no-index "${patch}"
+  WORKING_DIRECTORY "${patch_dir}" COMMAND_ERROR_IS_FATAL ANY)
 
 foreach(target gme_shared gme_static)
   if(TARGET ${target})
     get_target_property(sources ${target} SOURCES)
-    list(REMOVE_ITEM sources Nsf_Emu.cpp Spc_Dsp.cpp)
-    set_property(TARGET ${target} PROPERTY SOURCES ${sources} "${patched_nsf}" "${patched_dsp}")
+    foreach(unit Nsf_Emu.cpp Nsfe_Emu.cpp Spc_Dsp.cpp Nes_Cpu.cpp Nes_Fme7_Apu.cpp)
+      list(REMOVE_ITEM sources "${unit}")
+      list(APPEND sources "${patch_dir}/${unit}")
+    endforeach()
+    set_property(TARGET ${target} PROPERTY SOURCES ${sources})
     target_include_directories(${target} PRIVATE "${game_music_emu_SOURCE_DIR}/gme")
-    # Plain stereo is sufficient for the base APU. The effects constructor
-    # allocates std::vectors in a library compiled with exceptions disabled.
     target_compile_definitions(${target} PRIVATE GME_DISABLE_STEREO_DEPTH=1)
   endif()
 endforeach()

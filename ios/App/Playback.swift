@@ -83,7 +83,7 @@ final class Playback {
         var info = cr_music_info()
         try check(cr_music_get_info(candidate, &info))
         try check(cr_music_select(candidate, info.default_track))
-        return try MusicMetadata(info)
+        return try MusicMetadata(info, handle: candidate)
     }
 
     private func playbackPlan(_ handle: OpaquePointer, track: Int, limit: UInt32) throws -> cr_playback_plan {
@@ -100,7 +100,7 @@ final class Playback {
         defer { if !adopted { cr_music_close(candidate) } }
         var info = cr_music_info()
         try check(cr_music_get_info(candidate, &info))
-        let metadata = try MusicMetadata(info)
+        let metadata = try MusicMetadata(info, handle: candidate)
         let selectedTrack = track ?? metadata.defaultTrack
         guard (0..<metadata.trackCount).contains(selectedTrack) else { throw PlayerFailure("Invalid track") }
         try check(cr_music_select(candidate, UInt32(selectedTrack)))
@@ -254,7 +254,7 @@ final class Playback {
     }
 
     func play() throws {
-        guard handle != nil else { throw PlayerFailure("Import an NSF, SPC or VGM first") }
+        guard handle != nil else { throw PlayerFailure("Import an NSF, NSFe, SPC or VGM first") }
         guard transportState.transport != .playing else { return }
         resumeAfterInterruption = false
         transportState.error = nil

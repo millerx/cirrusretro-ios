@@ -33,7 +33,7 @@ enum MusicImport {
 
 struct MusicMetadata: Codable {
     enum Format: String, Codable {
-        case nsf = "NSF", spc = "SPC", vgm = "VGM"
+        case nsf = "NSF", nsfe = "NSFe", spc = "SPC", vgm = "VGM"
     }
 
     let format: Format
@@ -43,26 +43,61 @@ struct MusicMetadata: Codable {
     let trackCount: Int
     let defaultTrack: Int
 
-    init(_ info: cr_music_info) throws {
+    let trackLabels: [String]?
+    let ripper: String?
+    let nativeOrder: [Int]?
+    let soundEffects: Set<Int>?
+
+    var displayOrder: [Int] { nativeOrder ?? Array(0..<trackCount) }
+
+    func trackLabel(_ index: Int) -> String? {
+        guard let trackLabels, trackLabels.indices.contains(index), !trackLabels[index].isEmpty else { return nil }
+        return trackLabels[index]
+    }
+
+    func trackName(_ index: Int) -> String {
+        trackLabel(index) ?? "Track \(index + 1)"
+    }
+
+    init(_ info: cr_music_info, handle: OpaquePointer) throws {
         switch info.format {
         case CR_FORMAT_NSF: format = .nsf
+        case CR_FORMAT_NSFE: format = .nsfe
         case CR_FORMAT_SPC: format = .spc
         case CR_FORMAT_VGM: format = .vgm
         default: throw PlayerFailure("Unsupported music format")
         }
-        title = Self.label(info.title)
-        artist = Self.label(info.artist)
-        copyright = Self.label(info.copyright)
+        func text(_ pointer: UnsafePointer<CChar>?) -> String? {
+            guard let pointer else { return nil }
+            let bytes = Data(bytes: pointer, count: strlen(pointer))
+            return Self.decode(bytes)
+        }
+        title = text(cr_music_album_text(handle, CR_ALBUM_TITLE)) ?? Self.label(info.title)
+        artist = text(cr_music_album_text(handle, CR_ALBUM_ARTIST)) ?? Self.label(info.artist)
+        copyright = text(cr_music_album_text(handle, CR_ALBUM_COPYRIGHT)) ?? Self.label(info.copyright)
+        ripper = text(cr_music_album_text(handle, CR_ALBUM_RIPPER))
+        nativeOrder = info.format == CR_FORMAT_NSFE ? (0..<info.track_count).map {
+            Int(cr_music_native_at(handle, $0))
+        } : nil
+        soundEffects = info.format == CR_FORMAT_NSFE ? Set((0..<info.track_count).filter {
+            cr_music_is_sound_effect(handle, $0) != 0
+        }.map { Int($0) }) : nil
+        trackLabels = info.format == CR_FORMAT_NSFE ? (0..<info.track_count).map {
+            text(cr_music_track_label(handle, $0)) ?? ""
+        } : nil
         trackCount = Int(info.track_count)
         defaultTrack = Int(info.default_track)
+    }
+
+    private static func decode(_ data: Data) -> String {
+        (String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func label<T>(_ field: T) -> String {
         withUnsafeBytes(of: field) { bytes in
             let text = Data(bytes.prefix(while: { $0 != 0 }))
-            return (String(data: text, encoding: .utf8)
-                    ?? String(data: text, encoding: .isoLatin1) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return decode(text)
         }
     }
 }
@@ -84,6 +119,24 @@ struct Recording: Identifiable {
     var title: String {
         if let packageTitle { return packageTitle }
         return metadata.title.isEmpty ? fileName : metadata.title
+    }
+
+    func neighbor(of native: Int, offset: Int) -> Int? {
+        guard collectionID == nil else { return nil }
+        if let order = metadata.nativeOrder {
+            guard let row = order.firstIndex(of: native), order.indices.contains(row + offset) else { return nil }
+            return order[row + offset]
+        }
+        let target = native + offset
+        return (0..<metadata.trackCount).contains(target) ? target : nil
+    }
+
+    func mediaTitle(track: Int) -> String {
+        if collectionID == nil {
+            if let label = metadata.trackLabel(track) { return label }
+            if metadata.trackCount > 1 { return "\(title) · Track \(track + 1)" }
+        }
+        return title
     }
 
     static func contentID(_ data: Data) -> String {

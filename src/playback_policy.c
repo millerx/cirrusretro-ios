@@ -7,7 +7,7 @@ static unsigned bounded(uint64_t frames, unsigned limit)
 
 static int has_timing(cr_track_timing t)
 {
-    return (t.kind == CR_TIMING_FINITE && t.body_frames > 0) ||
+    return t.kind == CR_TIMING_FINITE ||
            (t.kind == CR_TIMING_LOOP && t.loop_frames > 0);
 }
 
@@ -18,7 +18,7 @@ cr_playback_plan cr_resolve_playback(const cr_track_timing *curated, cr_track_ti
     unsigned limit = bounded(frame_limit, CR_MUSIC_MAX_TRACK_FRAMES);
     unsigned fade = bounded(5 * CR_MUSIC_RATE, limit);
     unsigned body;
-    if (t.kind == CR_TIMING_FINITE && t.body_frames) {
+    if (t.kind == CR_TIMING_FINITE) {
         body = bounded(t.body_frames, limit);
         fade = bounded(t.fade_frames, limit - body);
     } else if (t.kind == CR_TIMING_LOOP && t.loop_frames) {
