@@ -1,12 +1,6 @@
 import AVFAudio
 import Foundation
 
-struct PlayerFailure: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
-}
-
 struct PlaybackEmulationFailure: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -78,12 +72,7 @@ final class Playback {
     }
 
     static func inspect(_ data: Data) throws -> MusicMetadata {
-        let candidate = try open(data)
-        defer { cr_music_close(candidate) }
-        var info = cr_music_info()
-        try check(cr_music_get_info(candidate, &info))
-        try check(cr_music_select(candidate, info.default_track))
-        return try MusicMetadata(info, handle: candidate)
+        try MusicMetadata.inspect(data, selectDefault: true)
     }
 
     private func playbackPlan(_ handle: OpaquePointer, track: Int, limit: UInt32) throws -> cr_playback_plan {
@@ -94,7 +83,7 @@ final class Playback {
 
     // Preserve the current selection/output if a replacement fails validation or saving.
     func load(_ data: Data, saveTo url: URL? = nil, track: Int? = nil,
-              continuingSession: Bool = false) throws {
+              continuingSession: Bool = false, packageTiming: cr_track_timing? = nil) throws {
         let candidate = try Self.open(data)
         var adopted = false
         defer { if !adopted { cr_music_close(candidate) } }
@@ -104,7 +93,12 @@ final class Playback {
         let selectedTrack = track ?? metadata.defaultTrack
         guard (0..<metadata.trackCount).contains(selectedTrack) else { throw PlayerFailure("Invalid track") }
         try check(cr_music_select(candidate, UInt32(selectedTrack)))
-        let selectionPlan = try playbackPlan(candidate, track: selectedTrack, limit: info.frame_limit)
+        let selectionPlan: cr_playback_plan
+        if var packageTiming {
+            selectionPlan = cr_resolve_playback(&packageTiming, cr_track_timing(), info.frame_limit)
+        } else {
+            selectionPlan = try playbackPlan(candidate, track: selectedTrack, limit: info.frame_limit)
+        }
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
@@ -121,6 +115,13 @@ final class Playback {
                               copyright: metadata.copyright, track: selectedTrack,
                               count: metadata.trackCount,
                               duration: Double(plan.total_frames) / Double(CR_MUSIC_RATE))
+    }
+
+    func matchesPlan(_ timing: cr_track_timing?) -> Bool {
+        // SPC/VGM retain native timing for the same payload.
+        guard var timing else { return true }
+        let next = cr_resolve_playback(&timing, cr_track_timing(), decoderLimit)
+        return next.total_frames == plan.total_frames && next.fade_frames == plan.fade_frames
     }
 
     private func deactivateIfIdle() {

@@ -54,7 +54,7 @@ struct ListeningPreferences {
 }
 
 struct QueuedTrack: Identifiable {
-    let id = UUID()
+    var id = UUID()
     let recording: Recording
     let track: Int
 
@@ -87,6 +87,35 @@ struct ListeningQueue {
             nextRound[identity] = round + 1
         }
         return rounds.flatMap { $0 }
+    }
+
+    // Prepare both orders on the library worker, before replacing the live
+    // queue. Playback adopts the shuffle preference current at handoff.
+    struct Authored {
+        let first: QueuedTrack
+        let cycle, pending, shuffled: [QueuedTrack]
+
+        init?(_ entries: [QueuedTrack]) {
+            guard let first = entries.first else { return nil }
+            self.first = first
+            cycle = entries
+            pending = Array(entries.dropFirst())
+            shuffled = pending.shuffled()
+        }
+    }
+
+    mutating func replace(with authored: Authored) {
+        cycle = authored.cycle
+        pending = authored.pending
+        shuffled = isShuffled ? authored.shuffled : []
+        played = [authored.first.identity]
+    }
+
+    mutating func rebind(_ transform: (QueuedTrack) -> QueuedTrack?) {
+        cycle = cycle.compactMap(transform)
+        pending = pending.compactMap(transform)
+        shuffled = shuffled.compactMap(transform)
+        played.formIntersection(cycle.map(\.identity))
     }
 
     mutating func setShuffle(_ enabled: Bool) {

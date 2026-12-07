@@ -61,6 +61,7 @@ final class NativeNowPlaying: MediaPresentation {
     private let diagnostics: PlaybackDiagnostics
     private var lastPrimaryStatus: Bool?
     private var loggedAudioProgress = false
+    private var itemGeneration: UUID?
     private var itemID: UUID?
     private var transport = PlaybackState.Transport.stopped
     var isSystemPrimary: Bool { session?.isSystemPrimary == true }
@@ -96,7 +97,8 @@ final class NativeNowPlaying: MediaPresentation {
         let beganPlaying = transport != .playing && state.transport == .playing
         let model = self.model ?? Model()
         self.model = model
-        if newItem {
+        if newItem || itemGeneration != recording.generation {
+            itemGeneration = recording.generation
             model.content = MusicContent(id: state.playbackID.uuidString,
                                          songTitle: snapshot.mediaTitle, artistName: state.artist,
                                          albumName: recording.packageAlbum ?? "", type: .audio,
