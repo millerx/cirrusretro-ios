@@ -99,4 +99,65 @@ for phase, revision in [("incoming", 1), ("staged", 1), ("published", 2)]:
     assert len(list((base / "multi-nsf").iterdir())) == 2
     run("--recovery", root, "install", v2)
     assert run("--recovery", root, "read").strip() == "2"
+
+
+# V1-only aliases and retired payloads on another console both prevent
+# migration, including when all retained v2 files are individually valid.
+with ZipFile(v1) as original:
+    pilot = json.loads(original.read("manifest.json"))
+    songs = {"music/study.nsf": original.read("music/study.nsf")}
+m = deepcopy(pilot)
+track = m["games"][0]["soundtracks"][0]["tracks"][0]
+m["games"][0]["soundtracks"][0]["tracks"].append(dict(track, id="alias"))
+write(m, songs)
+run(changed)
+run(changed, v2, status=1)
+with ZipFile(fixtures / "single-vgm.cirruspack") as other:
+    genesis = json.loads(other.read("manifest.json"))
+    for f in genesis["files"]:
+        songs[f["path"]] = other.read(f["path"])
+    m = deepcopy(pilot)
+    m["files"] += genesis["files"]
+    disc = deepcopy(genesis["games"][0]["soundtracks"][0])
+    disc["id"] = "retired-genesis"
+    for t in disc["tracks"]:
+        t["id"] = "genesis-" + t["id"]
+    m["games"][0]["soundtracks"].append(disc)
+    write(m, songs)
+    run(changed)
+    run(changed, v2, status=1)
+    genesis.update(schema_version=2, console="genesis", revision=2)
+    genesis_songs = {f["path"]: songs[f["path"]] for f in genesis["files"]}
+    write(genesis, genesis_songs)
+    run(changed)
+    genesis["games"][0]["soundtracks"][0]["tracks"][0]["duration_ms"] = 0
+    write(genesis, genesis_songs)
+    run(changed, status=1)
+
+spc = (fixtures.parent / "Timing/brr.spc").read_bytes()
+m = deepcopy(manifest)
+m.update(console="snes")
+m["files"] = [dict(m["files"][0], path="music/study.spc", sha256=hashlib.sha256(spc).hexdigest())]
+disc = m["games"][0]["soundtracks"][0]
+m["games"][0]["soundtracks"] = [disc]
+disc["tracks"] = [dict(disc["tracks"][0], file="music/study.spc")]
+write(m, {"music/study.spc": spc})
+run(changed)
+disc["tracks"][0]["fade_ms"] = -1
+write(m, {"music/study.spc": spc})
+run(changed, status=1)
+
+# Historical reuse after an intermediate revision retired a soundtrack and
+# its payload. A direct pairwise comparison alone would miss this case.
+m = deepcopy(manifest)
+m["revision"] = 3
+m["games"][0]["soundtracks"] = [s for s in m["games"][0]["soundtracks"] if s["id"] != "disc-base"]
+m["files"] = [f for f in m["files"] if f["path"] != "music/base.nsfe"]
+write(m, {f["path"]: payloads[f["path"]] for f in m["files"]})
+retired = temp / "retired.cirruspack"
+changed.rename(retired)
+m = deepcopy(manifest)
+m["revision"] = 4
+write(m, payloads)
+run(v2, retired, changed, status=1)
 print("Public package profile, migration and process-recovery regressions passed")

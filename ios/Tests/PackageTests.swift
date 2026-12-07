@@ -65,6 +65,16 @@ final class PackageTests: XCTestCase {
         XCTAssertEqual(package.tracks.count, 16)
         let saved = try XCTUnwrap(catalog.resolveTrack(.package(collection: "multi-nsf", track: "track-2"), collections: fresh))
         XCTAssertEqual(saved.track, 1)
+        let entry = QueuedTrack(recording: saved.recording, track: saved.track)
+        let duplicate = QueuedTrack(recording: saved.recording, track: saved.track)
+        let large = Array(repeating: entry, count: 8192).map { QueuedTrack(recording: $0.recording, track: $0.track) }
+        let authored = try XCTUnwrap(ListeningQueue.Authored([entry, duplicate] + large))
+        var queue = ListeningQueue()
+        queue.setShuffle(true)
+        queue.replace(with: authored)
+        XCTAssertEqual(Set(queue.upcoming.map(\.id)), Set(([duplicate] + large).map(\.id)))
+        queue.setShuffle(false)
+        XCTAssertEqual(queue.upcoming.map(\.id), ([duplicate] + large).map(\.id))
         for disc in ["base", "mmc5", "sunsoft"] {
             let soundtrack = try XCTUnwrap(package.soundtracks["disc-" + disc]?.manifest)
             let order = soundtrack.listeningOrder(metadata: package.collection.metadata)

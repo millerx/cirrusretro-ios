@@ -158,13 +158,10 @@ final class LibraryPlayer {
         try playback.play()
     }
 
-    func playQueue(first: (recording: Recording, track: Int), rest: ArraySlice<(recording: Recording, track: Int)>) throws {
-        let entry = QueuedTrack(recording: first.recording, track: first.track)
+    func playQueue(_ authored: ListeningQueue.Authored) throws {
         let previous = playback.hasPlayedSelection ? selection : nil
-        try start(entry)
-        queue.remove { _ in true }
-        queue.begin(with: entry)
-        for next in rest { enqueue(next.recording, track: next.track) }
+        try start(authored.first)
+        queue.replace(with: authored)
         if let previous { history.append(previous) }
     }
 
@@ -517,10 +514,15 @@ final class PlayerModel: ObservableObject {
 
     func playMusic(_ tracks: [PackManifest.Track], in collection: String) {
         guard !busy else { return }
-        let entries = tracks.compactMap { resolveTrack(.package(collection: collection, track: $0.id)) }
-        guard let first = entries.first else { return }
-        perform { session in
-            try session.playQueue(first: first, rest: entries.dropFirst())
+        let catalog = catalog, store = library.collections, session = session
+        libraryQueue.async {
+            let entries = tracks.compactMap { track -> QueuedTrack? in
+                guard let item = catalog.resolveTrack(.package(collection: collection, track: track.id),
+                                                      collections: store) else { return nil }
+                return QueuedTrack(recording: item.recording, track: item.track)
+            }
+            guard let authored = ListeningQueue.Authored(entries) else { return }
+            session.playback.queue.async { session.perform { try $0.playQueue(authored) } }
         }
     }
 

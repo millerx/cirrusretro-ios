@@ -151,7 +151,7 @@ private struct LibraryDestination: View {
             if let package = model.catalog.packages[id], let soundtrack = package.soundtracks[soundtrackID] {
                 List {
                     if package.collection.manifest.schema_version == 2 {
-                        let music = soundtrack.manifest.listeningOrder(metadata: package.collection.metadata)
+                        let music = soundtrack.music
                         Section("Default music") {
                             Button("Play music") { model.playMusic(music, in: id) }.disabled(music.isEmpty || model.busy)
                             ForEach(music.indices, id: \.self) { position in
