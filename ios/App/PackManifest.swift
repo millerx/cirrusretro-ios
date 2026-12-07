@@ -7,20 +7,26 @@ struct PackManifest: Codable, Equatable {
     struct Track: Codable, Equatable, Identifiable {
         let id, title, file: String
         let index: Int
+        var composer: String?
+        var duration_ms, fade_ms: Int?
+        var sound_effect: Bool?
         var playerIndex: Int { index - 1 }
     }
     struct Soundtrack: Codable, Equatable, Identifiable {
         let id, title: String
         let tracks: [Track]
+        var attribution: String?
     }
     struct Game: Codable, Equatable, Identifiable {
         let id, title, release_region: String
         let soundtracks: [Soundtrack]
+        var original_license, release_type: String?
     }
     let schema_version, revision: Int
     let collection_id: String
     let games: [Game]
     var files: [File]
+    var console: String?
 
     static func validID(_ value: String) -> Bool {
         let bytes = value.utf8
@@ -29,15 +35,19 @@ struct PackManifest: Codable, Equatable {
     }
 
     static func decode(_ data: Data) throws -> Self {
-        var grammar = ManifestGrammar(data)
-        try grammar.check()
+        try data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard String(bytes: bytes, encoding: .utf8) != nil else { throw PlayerFailure("Invalid manifest UTF-8") }
+            var grammar = ManifestGrammar(bytes: bytes)
+            try grammar.check()
+        }
         var manifest = try JSONDecoder().decode(Self.self, from: data)
         // Inventory is a set. Catalog arrays carry display order.
         manifest.files.sort { $0.path < $1.path }
         return manifest
     }
 
-    private static func label(_ s: String) -> Bool {
+    static func label(_ s: String) -> Bool {
         s.unicodeScalars.count <= 256 && s.unicodeScalars.contains { !$0.properties.isWhitespace }
     }
 
@@ -45,21 +55,23 @@ struct PackManifest: Codable, Equatable {
         s == "world" || s == "unknown" || (s.utf8.count == 2 && s.utf8.allSatisfy { (65...90).contains($0) })
     }
 
-    func validate(in archive: StoredArchive) throws -> [String: MusicMetadata] {
-        guard schema_version == 1 else { throw PlayerFailure("Unsupported package schema version") }
+    func validate(in archive: StoredArchive, checkCancellation: () throws -> Void = {}) throws -> [String: MusicMetadata] {
+        try archive.enforceVersion(schema_version)
+        let v2 = schema_version == 2
         guard Self.validID(collection_id), (1...2147483647).contains(revision), !games.isEmpty,
-              !files.isEmpty, files.count <= 255, archive.names.count == files.count + 1 else {
+              !files.isEmpty, files.count <= (v2 ? 2048 : 255), archive.names.count == files.count + 1 else {
             throw PlayerFailure("Invalid collection identity, revision or inventory")
         }
         var metadata: [String: MusicMetadata] = [:]
         for file in files {
+            try checkCancellation()
             guard metadata[file.path] == nil, StoredArchive.musicPath(file.path),
                   Self.region(file.source_region), Self.label(file.source), Self.label(file.rights),
                   let payload = archive[file.path], Recording.contentID(payload) == file.sha256 else {
                 throw PlayerFailure("Package inventory or payload checksum is invalid")
             }
-            let ext = String(file.path.suffix(3))
-            if ext == "nsf", payload.count <= 5 || payload[5] != 1 {
+            let ext = String(file.path.split(separator: ".").last ?? "")
+            if !v2, ext == "nsf", payload.count <= 5 || payload[5] != 1 {
                 throw PlayerFailure("Package v1 requires an NSF v1 header")
             }
             if ext == "vgm" {
@@ -70,8 +82,9 @@ struct PackManifest: Codable, Equatable {
                 }
             }
             // The native inspector enforces the v1 NSF/SPC profile and decoder bounds.
-            let info = try Playback.inspect(payload)
+            var info = try MusicMetadata.inspect(payload, selectDefault: !v2)
             guard info.format.rawValue.lowercased() == ext else { throw PlayerFailure("Payload format mismatch") }
+            if v2 { info.packageNES = try PackageNES(payload, metadata: info) }
             metadata[file.path] = info
         }
         var ids = Set<String>(), referenced = Set<String>()
@@ -96,6 +109,7 @@ struct PackManifest: Codable, Equatable {
             }
         }
         guard referenced.count == files.count else { throw PlayerFailure("Unreferenced package payload") }
+        if v2 { try validateV2(metadata) }
         return metadata
     }
 
@@ -123,18 +137,29 @@ private struct ManifestGrammar {
         "tracks": ["id", "title", "file", "index"],
         "files": ["path", "sha256", "source_region", "source", "rights"]
     ]
-    let bytes: [UInt8]
+    private static let additions: [String: Set<String>] = [
+        "root": ["console"], "games": ["original_license", "release_type"],
+        "soundtracks": ["attribution"], "tracks": ["composer", "duration_ms", "fade_ms", "sound_effect"]
+    ]
+    let bytes: UnsafeBufferPointer<UInt8>
     var pos = 0
-    let invalid = PlayerFailure("Manifest must match the cirruspack v1 JSON schema")
-    init(_ data: Data) { bytes = Array(data) }
+    var version = 0
+    var usesV2 = false
+    var counts: [String: Int] = [:]
+    let invalid = PlayerFailure("Invalid cirruspack manifest grammar or resource limit")
 
     mutating func check() throws {
-        guard String(bytes: bytes, encoding: .utf8) != nil else { throw invalid }
         try object("root")
         whitespace()
-        guard pos == bytes.count else { throw invalid }
+        guard pos == bytes.count, [1, 2].contains(version) else { throw invalid }
+        if version == 1 {
+            guard !usesV2, bytes.count <= 1 << 20 else { throw invalid }
+        } else {
+            guard hasConsole, counts.allSatisfy({ $0.value <= ($0.key == "tracks" ? 65536 : 2048) }) else { throw invalid }
+        }
     }
 
+    var hasConsole = false
     mutating func whitespace() {
         while pos < bytes.count {
             switch bytes[pos] {
@@ -165,25 +190,45 @@ private struct ManifestGrammar {
     }
 
     mutating func object(_ type: String) throws {
-        guard take(123), var missing = Self.fields[type] else { throw invalid }
+        guard take(123), let required = Self.fields[type] else { throw invalid }
+        var seen = Set<String>()
         repeat {
             let keyRange = try string()
-            // The longest v1 key fits even when every ASCII scalar is escaped.
             guard keyRange.count <= 100 else { throw invalid }
-            let key = try JSONDecoder().decode(String.self, from: Data(bytes[keyRange]))
-            guard missing.remove(key) != nil, take(58) else { throw invalid }
+            let raw = bytes[keyRange.dropFirst().dropLast()]
+            let key = raw.contains(92) ? try JSONDecoder().decode(String.self, from: Data(bytes[keyRange]))
+                : String(decoding: raw, as: UTF8.self)
+            let additional = Self.additions[type]?.contains(key) == true
+            guard (required.contains(key) || additional), seen.insert(key).inserted, take(58) else { throw invalid }
+            if additional { usesV2 = true }
             if Self.fields[key] != nil {
                 guard take(91) else { throw invalid }
-                repeat { try object(key) } while take(44)
+                repeat {
+                    counts[key, default: 0] += 1
+                    // Even if schema_version comes last, v1 cannot fit more
+                    // records than this within its one-MiB manifest.
+                    guard counts[key, default: 0] <= 65536 else { throw invalid }
+                    try object(key)
+                } while take(44)
                 guard take(93) else { throw invalid }
-            } else if ["schema_version", "revision", "index"].contains(key) {
+            } else if ["schema_version", "revision", "index", "duration_ms", "fade_ms"].contains(key) {
                 whitespace()
-                guard pos < bytes.count, (49...57).contains(bytes[pos]) else { throw invalid }
+                let start = pos
+                if pos < bytes.count && bytes[pos] == 45 { pos += 1 }
+                guard pos < bytes.count, (48...57).contains(bytes[pos]) else { throw invalid }
                 repeat { pos += 1 } while pos < bytes.count && (48...57).contains(bytes[pos])
+                if key == "schema_version" { version = Int(String(decoding: bytes[start..<pos], as: UTF8.self)) ?? 0 }
+            } else if key == "sound_effect" {
+                whitespace()
+                if bytes[pos...].starts(with: "true".utf8) { pos += 4 }
+                else if bytes[pos...].starts(with: "false".utf8) { pos += 5 }
+                else { throw invalid }
             } else {
-                _ = try string()
+                if key == "console" { hasConsole = true }
+                let range = try string()
+                guard range.count <= 3074 else { throw invalid } // 256 escaped surrogate pairs
             }
         } while take(44)
-        guard missing.isEmpty, take(125) else { throw invalid }
+        guard required.isSubset(of: seen), take(125) else { throw invalid }
     }
 }

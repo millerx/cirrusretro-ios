@@ -1,6 +1,12 @@
 import Foundation
 import CryptoKit
 
+struct PlayerFailure: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
 enum MusicImport {
     static func read(_ url: URL, limit: Int = Int(CR_MUSIC_MAX_BYTES)) throws -> Data {
         guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
@@ -42,6 +48,21 @@ struct MusicMetadata: Codable {
     let copyright: String
     let trackCount: Int
     let defaultTrack: Int
+
+    var packageNES: PackageNES?
+
+    static func inspect(_ data: Data, selectDefault: Bool) throws -> MusicMetadata {
+        var handle: OpaquePointer?
+        if let error = data.withUnsafeBytes({ cr_music_open($0.bindMemory(to: UInt8.self).baseAddress, $0.count, &handle) }) {
+            throw PlayerFailure(String(cString: error))
+        }
+        guard let handle else { throw PlayerFailure("Music could not be opened") }
+        defer { cr_music_close(handle) }
+        var info = cr_music_info()
+        if let error = cr_music_get_info(handle, &info) { throw PlayerFailure(String(cString: error)) }
+        if selectDefault, let error = cr_music_select(handle, info.default_track) { throw PlayerFailure(String(cString: error)) }
+        return try MusicMetadata(info, handle: handle)
+    }
 
     let trackLabels: [String]?
     let ripper: String?
@@ -89,7 +110,7 @@ struct MusicMetadata: Codable {
         defaultTrack = Int(info.default_track)
     }
 
-    private static func decode(_ data: Data) -> String {
+    static func decode(_ data: Data) -> String {
         (String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -109,6 +130,12 @@ struct Recording: Identifiable {
     let url: URL
     let available: Bool
 
+    var packageTiming: cr_track_timing?
+    var packageTrack: PackManifest.Track?
+    var packageComposer: String?
+    var packageAuthor: String?
+    var packageAttribution: String?
+    var provenance: PackManifest.File?
     var packageHash: String? = nil
     var packageTitle: String? = nil
     var packageTrackID: String? = nil
@@ -233,7 +260,7 @@ struct MusicLibrary {
             return (recording(entry, in: folder), false)
         }
 
-        let metadata = try Playback.inspect(data)
+        let metadata = try MusicMetadata.inspect(data, selectDefault: true)
         let entry = Entry(fileName: previous?.fileName ?? fileName ?? "current.\(metadata.format.rawValue.lowercased())",
                           metadata: metadata)
         try files.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -90,9 +90,10 @@ struct LibraryCatalog {
                 for soundtrack in game.soundtracks {
                     entries.append(.init(.route(.soundtrack(collection: id, id: soundtrack.id)),
                                          title: soundtrack.title, context: "\(id) › \(game.title)"))
+                    let context = "\(id) › \(game.title) › \(soundtrack.title)"
                     for track in soundtrack.tracks {
                         entries.append(.init(.track(collection: id, id: track.id), title: track.title,
-                                             context: "\(id) › \(game.title) › \(soundtrack.title)"))
+                                             context: context))
                     }
                 }
             }
@@ -111,7 +112,8 @@ struct LibraryCatalog {
             guard let package = packages[collection], let track = package.tracks[trackID],
                   let item = collections.recording(track.manifest, in: package.collection,
                                                    inventory: package.inventory,
-                                                   album: track.soundtrack.manifest.title) else { return nil }
+                                                   album: track.soundtrack.manifest.title,
+                                                   attribution: track.soundtrack.manifest.attribution) else { return nil }
             return (item, track.manifest.playerIndex)
         case .imported(let id, let track):
             guard let item = recordingsByID[id], item.available,

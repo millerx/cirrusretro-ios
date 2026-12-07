@@ -10,6 +10,133 @@ final class PackageTests: XCTestCase {
         return try Data(contentsOf: url)
     }
 
+    // Rebuild the envelope and all CRCs so each rejection exercises the
+    // intended schema/profile check, independently of ZIP integrity.
+    private func archive(_ members: [String: Data]) -> Data {
+        var local = Data(), directory = Data()
+        func number(_ value: Int, _ width: Int) -> Data {
+            Data((0..<width).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) })
+        }
+        for (path, payload) in members.sorted(by: { $0.key < $1.key }) {
+            let name = Data(path.utf8)
+            let crc = payload.withUnsafeBytes { Int(crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, UInt32($0.count))) }
+            let offset = local.count
+            var header = number(20, 2) + Data(repeating: 0, count: 8)
+            header += number(crc, 4) + number(payload.count, 4) + number(payload.count, 4)
+            header += number(name.count, 2) + number(0, 2)
+            local += number(0x04034b50, 4) + header + name + payload
+            directory += number(0x02014b50, 4) + number(20, 2) + header
+            directory += Data(repeating: 0, count: 10) + number(offset, 4) + name
+        }
+        let end = number(0x06054b50, 4) + number(0, 4) + number(members.count, 2) + number(members.count, 2)
+        return local + directory + end + number(directory.count, 4) + number(local.count, 4) + number(0, 2)
+    }
+
+    private func members(_ name: String) throws -> [String: Data] {
+        let source = try StoredArchive(pack(name))
+        return Dictionary(uniqueKeysWithValues: source.names.map { ($0, source[$0]!) })
+    }
+
+    func testV2MigrationPlaylistsTimingAndRecovery() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        let bytes = try pack("nes-v2")
+        XCTAssertEqual(Recording.contentID(bytes), "c5e29ac8412fcdbd33397ab32683d967adf942eab472ca7a603406806a405825")
+        let invalid = try pack("invalid-required-v2")
+        XCTAssertEqual(Recording.contentID(invalid), "f3ddf373330c383c85803489158dfe454058e3c4df2fdedf9f686a2464befb14")
+        XCTAssertTrue(try store.install(pack("multi-nsf")))
+        let prior = try XCTUnwrap(store.contents().items.first)
+        XCTAssertThrowsError(try store.install(invalid))
+        XCTAssertThrowsError(try CollectionStore(applicationSupport: root, available: { _ in 0 }).install(bytes))
+        var checks = 0
+        XCTAssertThrowsError(try store.install(bytes, checkCancellation: {
+            checks += 1
+            if checks == 9 { throw CancellationError() } // after staging the first payload
+        }))
+        XCTAssertEqual(try store.contents().items.first?.generation, prior.generation)
+        XCTAssertTrue(try store.install(bytes))
+        XCTAssertFalse(try store.install(bytes))
+        XCTAssertThrowsError(try store.install(pack("multi-nsf")))
+        let fresh = CollectionStore(applicationSupport: root)
+        let all = try fresh.contents().items
+        let catalog = LibraryCatalog(collections: all)
+        let package = try XCTUnwrap(catalog.packages["multi-nsf"])
+        XCTAssertEqual(package.tracks.count, 16)
+        let saved = try XCTUnwrap(catalog.resolveTrack(.package(collection: "multi-nsf", track: "track-2"), collections: fresh))
+        XCTAssertEqual(saved.track, 1)
+        for disc in ["base", "mmc5", "sunsoft"] {
+            let soundtrack = try XCTUnwrap(package.soundtracks["disc-" + disc]?.manifest)
+            let order = soundtrack.listeningOrder(metadata: package.collection.metadata)
+            XCTAssertEqual(order.map(\.index), [2, 1, 2])
+            XCTAssertEqual(order.first?.id, order.last?.id)
+            XCTAssertEqual(soundtrack.tracks.map(\.index), [1, 2, 3, 4])
+            for (offset, duration) in [0.0, 180.5, 6.2, 185].enumerated() {
+                let record = try XCTUnwrap(catalog.resolveTrack(.package(collection: "multi-nsf", track: soundtrack.tracks[offset].id),
+                                                                collections: fresh))
+                let player = LibraryPlayer()
+                try player.prepare(record.recording, track: record.track)
+                XCTAssertEqual(player.playback.state.duration, duration)
+                XCTAssertEqual(record.track, offset)
+                if offset == 0 {
+                    XCTAssertEqual(record.recording.packageComposer, "Fixture composer")
+                    XCTAssertEqual(record.recording.packageAuthor, "Artist A")
+                    XCTAssertEqual(record.recording.packageAttribution, "Original Builder ensemble")
+                }
+                player.playback.shutdown()
+            }
+        }
+        let legacy = try XCTUnwrap(catalog.resolveTrack(.package(collection: "multi-nsf", track: "legacy-1"), collections: fresh))
+        XCTAssertEqual(legacy.recording.packageTiming?.body_frames, 0)
+        XCTAssertEqual(legacy.recording.packageTiming?.fade_frames, UInt64(5 * CR_MUSIC_RATE))
+        XCTAssertEqual(try legacy.recording.readForPlayback()[5], 255)
+        try fresh.remove(package.collection)
+        XCTAssertTrue(try store.contents().items.isEmpty)
+    }
+
+    func testV2RejectsConflictsAndPreservesRetaggedPrograms() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        let source = try members("nes-v2")
+        let json = String(decoding: source["manifest.json"]!, as: UTF8.self)
+        try store.install(pack("nes-v2"))
+        func revised(_ before: String, _ after: String, revision: Int = 3) -> [String: Data] {
+            XCTAssertTrue(json.contains(before))
+            var result = source
+            let updated = json.replacingOccurrences(of: before, with: after)
+                .replacingOccurrences(of: #""revision": 2"#, with: #""revision": "# + String(revision))
+            result["manifest.json"] = Data(updated.utf8)
+            return result
+        }
+        for (before, after) in [
+            (#""title": "base study 1""#, #""title": "changed", "duration_ms": 0"#),
+            (#""title": "base study 2""#, #""title": "changed", "duration_ms": -1"#),
+            (#""sound_effect": true"#, #""sound_effect": false"#),
+            (#""title": "base study 1""#, #""title": null"#),
+            (#""id": "base-1""#, #""id": "replacement""#),
+            (#""index": 4"#, #""index": 5"#),
+            (#""console": "nes""#, #""console": "genesis""#)
+        ] {
+            XCTAssertThrowsError(try store.install(archive(revised(before, after))), before)
+        }
+        XCTAssertThrowsError(try store.install(archive(revised("Study 1", "Changed", revision: 2))))
+        func editedPayload(_ path: String, edit: (inout Data) -> Void) -> [String: Data] {
+            var bytes = source[path]!
+            let old = Recording.contentID(bytes)
+            edit(&bytes)
+            var result = revised(old, Recording.contentID(bytes))
+            result[path] = bytes
+            return result
+        }
+        for change in [122, 124, 125, 128] {
+            let changed = editedPayload("music/study.nsf") { $0[change] = 16 }
+            XCTAssertThrowsError(try store.install(archive(changed)))
+        }
+        let retagged = editedPayload("music/study.nsf") { $0[14] = 65 }
+        XCTAssertTrue(try store.install(archive(retagged)))
+    }
+
     func testPinnedReferencePacks() throws {
         for (file, digest, expected) in [
             ("multi-nsf", "66d856b674dd5334cb6734049b205756212c4cdb403efa3c80bc3d2cb973bf8b", [0, 1]),

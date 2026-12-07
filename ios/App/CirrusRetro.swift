@@ -21,7 +21,13 @@ struct PlayerView: View {
         TabView(selection: $tab) {
             NavigationStack {
                 List {
-                    if model.importing { ProgressView("Importing…") }
+                    if model.importing {
+                        HStack {
+                            ProgressView("Importing…")
+                            Spacer()
+                            Button("Cancel") { model.cancelImport() }
+                        }
+                    }
                     if let message = model.libraryMessage { Text(message) }
                     if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         librarySections
@@ -144,13 +150,21 @@ private struct LibraryDestination: View {
         case .soundtrack(let id, let soundtrackID):
             if let package = model.catalog.packages[id], let soundtrack = package.soundtracks[soundtrackID] {
                 List {
-                    Section {
+                    if package.collection.manifest.schema_version == 2 {
+                        let music = soundtrack.manifest.listeningOrder(metadata: package.collection.metadata)
+                        Section("Default music") {
+                            Button("Play music") { model.playMusic(music, in: id) }.disabled(music.isEmpty || model.busy)
+                            ForEach(music.indices, id: \.self) { position in
+                                PackageTrackRow(model: model, collection: package.collection, track: music[position],
+                                                showPlayback: showPlayback)
+                            }
+                        }
+                    }
+                    Section(package.collection.manifest.schema_version == 2 ? "All native tracks" : soundtrack.gameTitle) {
                         ForEach(soundtrack.manifest.tracks) { track in
                             PackageTrackRow(model: model, collection: package.collection, track: track,
                                             showPlayback: showPlayback)
                         }
-                    } header: {
-                        Text(verbatim: soundtrack.gameTitle)
                     }
                 }
                 .navigationTitle(soundtrack.manifest.title)
@@ -441,6 +455,13 @@ private struct PlaybackScrubber: View {
 private struct NowPlayingView: View {
     @ObservedObject var model: PlayerModel
 
+    private func evidence(_ native: [Int], _ package: Int?, _ index: Int) -> String {
+        let embedded = native.indices.contains(index)
+        guard let ms = embedded ? native[index] : package else { return "Unspecified" }
+        let value = ms < 0 ? "Default" : "\(ms) ms"
+        return value + (embedded ? " · embedded" : " · package")
+    }
+
     var body: some View {
         let snapshot = model.player
         let playback = snapshot.playback
@@ -463,6 +484,27 @@ private struct NowPlayingView: View {
                         }
                     } else {
                         if let album = recording.packageAlbum { LabeledContent("Soundtrack", value: album) }
+                        DisclosureGroup("Credits and source") {
+                            if let composer = recording.packageComposer { LabeledContent("Composer", value: composer) }
+                            if let author = recording.packageAuthor, !author.isEmpty { LabeledContent("Track author", value: author) }
+                            if let credit = recording.packageAttribution, !credit.isEmpty { LabeledContent("Attribution", value: credit) }
+                            let info = recording.metadata
+                            if !info.artist.isEmpty { LabeledContent("Album artist", value: info.artist) }
+                            if !info.title.isEmpty { LabeledContent("Embedded title", value: info.title) }
+                            if !info.copyright.isEmpty { LabeledContent("Copyright", value: info.copyright) }
+                            if let ripper = info.ripper, !ripper.isEmpty { LabeledContent("Ripper", value: ripper) }
+                            if let file = recording.provenance {
+                                LabeledContent("Source", value: file.source)
+                                LabeledContent("Source region", value: file.source_region)
+                                LabeledContent("Usage", value: file.rights)
+                            }
+                        }
+                        if let nes = recording.metadata.packageNES, let track = recording.packageTrack {
+                            DisclosureGroup("Track timing") {
+                                LabeledContent("Body", value: evidence(nes.bodies, track.duration_ms, track.playerIndex))
+                                LabeledContent("Fade", value: evidence(nes.fades, track.fade_ms, track.playerIndex))
+                            }
+                        }
                         LabeledContent("Subsong", value: String(playback.track + 1))
                     }
                     LabeledContent("Status", value: playback.transport.rawValue)

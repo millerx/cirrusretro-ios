@@ -54,7 +54,7 @@ struct ListeningPreferences {
 }
 
 struct QueuedTrack: Identifiable {
-    let id = UUID()
+    var id = UUID()
     let recording: Recording
     let track: Int
 
@@ -87,6 +87,13 @@ struct ListeningQueue {
             nextRound[identity] = round + 1
         }
         return rounds.flatMap { $0 }
+    }
+
+    mutating func rebind(_ transform: (QueuedTrack) -> QueuedTrack?) {
+        cycle = cycle.compactMap(transform)
+        pending = pending.compactMap(transform)
+        shuffled = shuffled.compactMap(transform)
+        played.formIntersection(cycle.map(\.identity))
     }
 
     mutating func setShuffle(_ enabled: Bool) {

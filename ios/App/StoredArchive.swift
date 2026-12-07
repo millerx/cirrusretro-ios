@@ -3,7 +3,19 @@ import Foundation
 // The v1 envelope allows stored members only. Directory order may differ from
 // local order. Validate all extents before reading or checksumming member data.
 struct StoredArchive {
-    static let limit = 32 << 20
+    static let limit = 256 << 20
+    private var directoryBytes = 0
+    func enforceVersion(_ version: Int) throws {
+        guard version == 1 || version == 2 else { throw PlayerFailure("Unsupported package schema version") }
+        if version == 1 {
+            guard bytes.count <= 32 << 20, directoryBytes <= 128 << 10, members.count <= 256,
+                  (members["manifest.json"]?.count ?? 0) <= 1 << 20,
+                  !members.keys.contains(where: { $0.hasSuffix(".nsfe") }) else {
+                throw PlayerFailure("Package exceeds the v1 envelope")
+            }
+        }
+    }
+    var payloadBytes: Int { members.filter { $0.key != "manifest.json" }.values.reduce(0) { $0 + $1.count } }
     private let bytes: Data
     private var members: [String: Range<Int>] = [:]
     var names: Set<String> { Set(members.keys) }
@@ -16,7 +28,7 @@ struct StoredArchive {
         guard name.hasPrefix("music/") else { return false }
         let parts = name.dropFirst(6).split(separator: ".", omittingEmptySubsequences: false)
         return parts.count == 2 && PackManifest.validID(String(parts[0]))
-            && ["nsf", "spc", "vgm"].contains(String(parts[1]))
+            && ["nsf", "nsfe", "spc", "vgm"].contains(String(parts[1]))
     }
 
     init(_ data: Data) throws {
@@ -40,9 +52,10 @@ struct StoredArchive {
             let end = b.count - 22
             let count = u16(end + 10), directory = u32(end + 16)
             guard u32(end) == 0x06054b50, u32(end + 4) == 0, u16(end + 20) == 0,
-                  (1...256).contains(count), u16(end + 8) == count,
-                  u32(end + 12) <= 128 << 10, directory + u32(end + 12) == end else { throw invalid }
+                  (1...2049).contains(count), u16(end + 8) == count,
+                  u32(end + 12) <= 512 << 10, directory + u32(end + 12) == end else { throw invalid }
 
+            directoryBytes = u32(end + 12)
             var extents: [Range<Int>] = []
             var checksums: [(Range<Int>, Int)] = []
             var pos = directory, total = 0
@@ -57,7 +70,7 @@ struct StoredArchive {
                       attributes & 0x18 == 0, kind == 0 || kind == 8,
                       let name = String(bytes: b[nameStart..<nameEnd], encoding: .ascii),
                       members[name] == nil, name == "manifest.json" || Self.musicPath(name),
-                      size <= (name == "manifest.json" ? 1 << 20 : 8 << 20) else { throw invalid }
+                      size <= (name == "manifest.json" ? 16 << 20 : 8 << 20) else { throw invalid }
                 try extras(nameEnd..<extraEnd)
                 total += size
                 guard total <= Self.limit else { throw invalid }

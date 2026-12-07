@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Local Mac verification. Pass packages in revision order and optional
+# BUILDER_PLAYLISTS for a position-by-position check of the final collection.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+printf '#include "cirrus_music.h"\n#include <zlib.h>\n' > "$probe/bridge.h"
+swiftc -O -I "$root/include" -import-objc-header "$probe/bridge.h" \
+    "$root"/ios/App/{MusicLibrary,PackManifest,PackV2,StoredArchive,CollectionStore,LibraryCatalog,ListeningQueue}.swift \
+    "$root/tests/package-import/main.swift" "$root/build/libcirrus_nsf.a" \
+    "$root/build/_deps/game_music_emu-build/gme/libgme.a" -lc++ -lz -o "$probe/import"
+if [[ $# -eq 0 ]]; then
+    python3 "$root/tests/package-import/regressions.py" "$probe/import" "$probe"
+    python3 "$root/tests/package-import/scale.py" "$probe/scale.cirruspack"
+    set -- "$probe/scale.cirruspack"
+fi
+/usr/bin/time -l "$probe/import" "$@"

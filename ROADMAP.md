@@ -17,6 +17,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | 5D · Shuffle, repeat and favorites | 0.5.3 |
 | Maintenance · Media and seeking | 0.5.4 |
 | 5E · NES playback compatibility | 0.5.5 |
+| 5F · Cirruspack v2 import | 0.5.6 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
@@ -89,4 +90,5 @@ See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow
 | M5D · Shuffle, repeat and favorites (complete) | 0.5.3 | Shuffle the active queue, add Off, All and One repeat modes, and play or queue tracks from Favorites. Owner accepted 0.5.3 (15) on iPhone and [PR #13](https://github.com/millerx/cirrusretro-ios/pull/13) merged. |
 | Maintenance · Media and seeking | 0.5.4 | Restore system media controls across Stop and Play. Scrub in the app, Control Center and Lock Screen. Verify each enabled profile with [original fixtures and iPhone checks](docs/media-seeking.md). |
 | M5E · NES playback compatibility (complete) | 0.5.5 | Native NSF and NSFe individual playback, native subsong identity, expansion audio, track timing and private compatibility checks. The owner [accepted TestFlight build 20 on iPhone](https://github.com/millerx/cirrusretro-ios/pull/17#issuecomment-7466135794) and [PR #17](https://github.com/millerx/cirrusretro-ios/pull/17) merged. See the [supported profiles](docs/nes-compatibility.md) and [remaining subsong issues](docs/nes-playback-issues-0.5.5.md). Package v2 integration is deferred. |
+| M5F · Cirruspack v2 import (in verification) | 0.5.6 | Checked v1 migration, bounded native import, authored music queues and independent native selections. See the [interoperability results and iPhone checks](docs/cirruspack-v2.md). |
 | M6 · UI polish (proposed) | 0.6.0 | Refine the verified library and playback experience. |
