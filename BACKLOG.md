@@ -14,8 +14,8 @@ Reconcile at each milestone boundary. ROADMAP.md defines active scope; do not im
 | iPad-specific development | Indefinitely deferred; iPhone only. |
 | Fully automated cloud session handoffs | Deferred unless supported subscription-only capability becomes available; use established fallback. |
 | M5A package interoperability | Complete; imported v1 packages and validated interoperability. Revisit compatibility only for future contract changes. |
-| Future Builder package contract | Player 0.5.6 implements the pinned B6C contract. Track exact-build physical verification in the milestone PR. |
-| Cross-project capacity and identity | The NES engineering candidate fits one v2 archive. Verify device storage, responsiveness and representative playback before personal collection acceptance. Retain the 0.5.5 decoder issue inventory. |
+| Builder B6C contract and B6D acceptance | Complete. The owner accepted Player 0.5.6 build 21 and [PR #19](https://github.com/millerx/cirrusretro-ios/pull/19) merged. |
+| Personal NES collection | Installed for ongoing use. Update the app in place and preserve music, favorites, preferences and identities. Retain the [0.5.5 decoder issue inventory](docs/nes-playback-issues-0.5.5.md). |
 | M5B hierarchy and scale | Owner reports M5B complete; retain milestone PR evidence for navigation, search and offline acceptance. See [M5B](docs/milestone-5b.md). |
 | App Store Connect export-compliance questionnaire | The M5B assessment supports Boolean `ITSAppUsesNonExemptEncryption = false`; the Release archive check enforces the type and value. Resolved: owner confirms 0.5.1 no longer prompts for encryption documentation. Already-uploaded 0.5.0 (11) must be handled manually. Reassess if the app or linked dependencies add encryption. |
 | Curated timing metadata | M5C implements approved Player timing defaults using available reliable metadata. Existing v1 rejects unknown fields; coordinate a separately versioned Builder contract before adding curated timing fields. See the [proposed field semantics and compatibility plan](docs/milestone-5c.md#curated-timing-compatibility). |

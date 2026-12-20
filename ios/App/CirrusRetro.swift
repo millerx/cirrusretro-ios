@@ -131,43 +131,32 @@ private struct LibraryDestination: View {
     var body: some View {
         switch route {
         case .collection(let id):
-            if let collection = model.catalog.packages[id]?.collection {
-                CollectionView(model: model, collection: collection)
+            if let package = model.catalog.packages[id] {
+                CollectionView(model: model, package: package)
             } else {
                 ContentUnavailableView("Collection unavailable", systemImage: "music.note.list")
             }
         case .game(let id, let gameID):
-            if let game = model.catalog.packages[id]?.games[gameID] {
-                List(game.soundtracks) { soundtrack in
-                    NavigationLink(value: LibraryRoute.soundtrack(collection: id, id: soundtrack.id)) {
-                        Text(verbatim: soundtrack.title)
+            if let package = model.catalog.packages[id] {
+                switch package.gameDestination(gameID) {
+                case .tracks(let soundtrack):
+                    trackList(soundtrack, in: package.collection)
+                case .soundtracks(let game):
+                    List(game.soundtracks) { soundtrack in
+                        NavigationLink(value: LibraryRoute.soundtrack(collection: id, id: soundtrack.id)) {
+                            Text(verbatim: soundtrack.title)
+                        }
                     }
+                    .navigationTitle(game.title)
+                case nil:
+                    ContentUnavailableView("Game unavailable", systemImage: "music.note.list")
                 }
-                .navigationTitle(game.title)
             } else {
                 ContentUnavailableView("Game unavailable", systemImage: "music.note.list")
             }
         case .soundtrack(let id, let soundtrackID):
             if let package = model.catalog.packages[id], let soundtrack = package.soundtracks[soundtrackID] {
-                List {
-                    if package.collection.manifest.schema_version == 2 {
-                        let music = soundtrack.music
-                        Section("Default music") {
-                            Button("Play music") { model.playMusic(music, in: id) }.disabled(music.isEmpty || model.busy)
-                            ForEach(music.indices, id: \.self) { position in
-                                PackageTrackRow(model: model, collection: package.collection, track: music[position],
-                                                showPlayback: showPlayback)
-                            }
-                        }
-                    }
-                    Section(package.collection.manifest.schema_version == 2 ? "All native tracks" : soundtrack.gameTitle) {
-                        ForEach(soundtrack.manifest.tracks) { track in
-                            PackageTrackRow(model: model, collection: package.collection, track: track,
-                                            showPlayback: showPlayback)
-                        }
-                    }
-                }
-                .navigationTitle(soundtrack.manifest.title)
+                trackList(soundtrack, in: package.collection)
             } else {
                 ContentUnavailableView("Soundtrack unavailable", systemImage: "music.note.list")
             }
@@ -178,6 +167,29 @@ private struct LibraryDestination: View {
         case .recording(let id):
             RecordingView(model: model, id: id, showPlayback: showPlayback)
         }
+    }
+
+    private func trackList(_ soundtrack: CollectionCatalog.Soundtrack, in collection: InstalledCollection) -> some View {
+        let native = collection.manifest.schema_version == 2
+        return List {
+            if native {
+                let music = soundtrack.music
+                Section("Default music") {
+                    Button("Play music") { model.playMusic(music, in: collection.id) }
+                        .disabled(music.isEmpty || model.busy)
+                    ForEach(music.indices, id: \.self) { position in
+                        PackageTrackRow(model: model, collection: collection, track: music[position],
+                                        showPlayback: showPlayback)
+                    }
+                }
+            }
+            Section(native ? "All native tracks" : soundtrack.gameTitle) {
+                ForEach(soundtrack.manifest.tracks) { track in
+                    PackageTrackRow(model: model, collection: collection, track: track, showPlayback: showPlayback)
+                }
+            }
+        }
+        .navigationTitle(soundtrack.manifest.title)
     }
 
     private var individualImports: some View {
@@ -273,24 +285,38 @@ private struct LibraryTitle: View {
 
 private struct CollectionView: View {
     @ObservedObject var model: PlayerModel
-    let collection: InstalledCollection
+    let package: CollectionCatalog
     @State private var confirmingRemoval = false
+    @State private var query = ""
 
     var body: some View {
-        List {
-            LabeledContent("Revision", value: String(collection.manifest.revision))
+        let collection = package.collection
+        let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let games = package.games(matching: query)
+        return List {
+            if !filtering {
+                LabeledContent("Revision", value: String(collection.manifest.revision))
+            }
             Section("Games") {
-                ForEach(collection.manifest.games) { game in
+                ForEach(games) { game in
                     NavigationLink(value: LibraryRoute.game(collection: collection.id, id: game.id)) {
                         LibraryTitle(title: game.title, subtitle: game.release_region)
                     }
                 }
             }
-            Button("Remove Collection", role: .destructive) { confirmingRemoval = true }
-                .disabled(model.busy)
+            if !filtering {
+                Button("Remove Collection", role: .destructive) { confirmingRemoval = true }
+                    .disabled(model.busy)
+            }
             if let message = model.libraryMessage { Text(message) }
         }
+        .overlay {
+            if filtering && games.isEmpty {
+                ContentUnavailableView("No matching games", systemImage: "magnifyingglass")
+            }
+        }
         .navigationTitle(collection.id)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search games")
         .confirmationDialog("Remove this collection and its offline music?", isPresented: $confirmingRemoval) {
             Button("Remove Collection", role: .destructive) { model.remove(collection) }
         }

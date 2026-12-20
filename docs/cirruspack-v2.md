@@ -1,5 +1,7 @@
 # Player 0.5.6 · Cirruspack v2
 
+The owner accepted TestFlight build 21 on iPhone and PR #19 merged. Builder B6D is complete, and the owner now has a permanent NES collection installed. Use in-place updates to preserve it. [Physical acceptance record](https://github.com/millerx/cirrusretro-ios/pull/19#issuecomment-7888636656)
+
 The Player imports the B6C single-console collection alongside v1 packages and individual music files. Built against Builder main at `1bdc3fa8beaa52d14ca34b3f500858076b75d2e9`. [Contract](https://github.com/millerx/cirrusretro-builder/blob/1bdc3fa8beaa52d14ca34b3f500858076b75d2e9/docs/cirruspack-v2.md) · [Schema](https://github.com/millerx/cirrusretro-builder/blob/1bdc3fa8beaa52d14ca34b3f500858076b75d2e9/schema/manifest-v2.json) · [Handoff](https://github.com/millerx/cirrusretro-builder/blob/1bdc3fa8beaa52d14ca34b3f500858076b75d2e9/docs/b6c-handoff.md)
 
 The four original CC0 interoperability studies reproduced byte for byte with the pinned [Builder generator](https://github.com/millerx/cirrusretro-builder/blob/1bdc3fa8beaa52d14ca34b3f500858076b75d2e9/examples/generate.py).
