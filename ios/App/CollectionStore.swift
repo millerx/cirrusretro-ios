@@ -18,14 +18,43 @@ struct CollectionStore {
     private let root: URL
     private let files = FileManager.default
 
-    init(applicationSupport: URL) {
+    // Available capacity already excludes the installed generation.
+    private let available: (URL) throws -> Int64
+    init(applicationSupport: URL, available: @escaping (URL) throws -> Int64 = { url in
+        let values = try url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        return values.volumeAvailableCapacityForImportantUsage ?? Int64(values.volumeAvailableCapacity ?? 0)
+    }) {
+        self.available = available
         root = applicationSupport.appendingPathComponent("CirrusCollections", isDirectory: true)
     }
 
     private func folder(_ id: String) -> URL { root.appendingPathComponent(id, isDirectory: true) }
     private func pointer(_ folder: URL) -> URL { folder.appendingPathComponent("current.json") }
+    private struct Pointer: Codable {
+        let generation: UUID
+        let retired: Set<String>
+        let layout: Int
+    }
+
     private func current(in dir: URL) throws -> InstalledCollection {
-        let state = try JSONDecoder().decode(InstalledCollection.self, from: Data(contentsOf: pointer(dir)))
+        let data = try Data(contentsOf: pointer(dir))
+        let state: InstalledCollection
+        if let ref = try? JSONDecoder().decode(Pointer.self, from: data) {
+            guard ref.layout == 2 else { throw PlayerFailure("Unknown collection storage layout") }
+            let media = dir.appendingPathComponent(ref.generation.uuidString)
+            let manifest = try PackManifest.decode(Data(contentsOf: media.appendingPathComponent("manifest.json")))
+            var metadata: [String: MusicMetadata] = [:]
+            for file in manifest.files {
+                guard file.sha256.utf8.count == 64, file.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                    throw PlayerFailure("Invalid installed payload hash")
+                }
+                metadata[file.path] = try JSONDecoder().decode(MusicMetadata.self, from:
+                    Data(contentsOf: media.appendingPathComponent(file.sha256 + ".json")))
+            }
+            state = InstalledCollection(manifest: manifest, generation: ref.generation, retired: ref.retired, metadata: metadata)
+        } else {
+            state = try JSONDecoder().decode(InstalledCollection.self, from: data)
+        }
         guard state.id == dir.lastPathComponent,
               Set(state.manifest.files.map(\.path)).count == state.manifest.files.count else { throw PlayerFailure("Invalid installed collection identity") }
         return state
@@ -37,7 +66,7 @@ struct CollectionStore {
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         var items: [InstalledCollection] = [], unreadable = 0
         for dir in try files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
-            if dir.lastPathComponent.hasPrefix(".removed-") {
+            if dir.lastPathComponent.hasPrefix(".removed-") || dir.lastPathComponent.hasPrefix(".incoming-") {
                 try? files.removeItem(at: dir)
                 continue
             }
@@ -47,7 +76,8 @@ struct CollectionStore {
                 items.append(state)
                 clean(dir, keeping: state.generation)
             } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
-                clean(dir, keeping: nil)
+                if files.fileExists(atPath: pointer(dir).path) { unreadable += 1 }
+                else { clean(dir, keeping: nil) }
             } catch { unreadable += 1 }
         }
         return (items.sorted { $0.id < $1.id }, unreadable)
@@ -61,15 +91,67 @@ struct CollectionStore {
         }
     }
 
-    func install(_ bytes: Data, didCommit: (String) -> Void = { _ in }) throws -> Bool {
+    private func requireSpace(_ bytes: Int) throws {
+        guard try available(root) >= Int64(bytes + (8 << 20)) else {
+            throw PlayerFailure("Insufficient storage to stage this collection")
+        }
+    }
+
+    // Own the mapped inode throughout validation and publication. Files providers
+    // can release coordinated access as soon as the bounded snapshot is complete.
+    func install(from url: URL, checkCancellation: () throws -> Void = {},
+                 didPublish: (InstalledCollection) -> Void = { _ in }) throws -> Bool {
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let incoming = root.appendingPathComponent(".incoming-" + UUID().uuidString)
+        defer { try? files.removeItem(at: incoming) }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var result: Result<Void, Error>?
+        var error: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { local in
+            result = Result {
+                let values = try local.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values.isRegularFile == true, let size = values.fileSize, size <= StoredArchive.limit else {
+                    throw PlayerFailure("Invalid package file or archive size")
+                }
+                try requireSpace(size)
+                guard files.createFile(atPath: incoming.path, contents: nil) else { throw PlayerFailure("Cannot stage package") }
+                let source = try FileHandle(forReadingFrom: local)
+                defer { try? source.close() }
+                let target = try FileHandle(forWritingTo: incoming)
+                defer { try? target.close() }
+                var copied = 0
+                while let chunk = try source.read(upToCount: 256 << 10), !chunk.isEmpty {
+                    try checkCancellation()
+                    copied += chunk.count
+                    guard copied <= size else { throw PlayerFailure("Package size changed during import") }
+                    try target.write(contentsOf: chunk)
+                }
+                guard copied == size else { throw PlayerFailure("Incomplete package snapshot") }
+                try target.close()
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw PlayerFailure("Files could not open the package") }
+        try result.get()
+        return try install(Data(contentsOf: incoming, options: .alwaysMapped),
+                           checkCancellation: checkCancellation, didPublish: didPublish)
+    }
+
+    func install(_ bytes: Data, checkCancellation: () throws -> Void = {},
+                 didPublish: (InstalledCollection) -> Void = { _ in }, didCommit: (String) -> Void = { _ in }) throws -> Bool {
+        try checkCancellation()
         let archive = try StoredArchive(bytes)
         guard let json = archive["manifest.json"] else { throw PlayerFailure("Package is missing manifest.json") }
         let manifest = try PackManifest.decode(json)
-        let metadata = try manifest.validate(in: archive)
+        let metadata = try manifest.validate(in: archive, checkCancellation: checkCancellation)
         let dir = folder(manifest.collection_id)
         var retired = Set<String>()
-        do {
-            let old = try current(in: dir)
+        let old: InstalledCollection?
+        do { old = try current(in: dir) }
+        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError
+            && !files.fileExists(atPath: pointer(dir).path) { old = nil }
+        if let old {
             if old.manifest.revision == manifest.revision {
                 guard old.manifest == manifest else { throw PlayerFailure("Different contents at the installed revision") }
                 // A matching archive can also restore missing or damaged offline media.
@@ -81,30 +163,48 @@ struct CollectionStore {
                 if intact { return false }
             }
             guard manifest.revision >= old.manifest.revision else { throw PlayerFailure("A newer revision is installed") }
+            try manifest.checkBindings(from: old, metadata: metadata) { file in
+                if let nes = old.metadata[file.path]?.packageNES { return nes.program }
+                guard let info = old.metadata[file.path] else { return nil }
+                let data = try MusicImport.read(dir.appendingPathComponent(old.generation.uuidString).appendingPathComponent(file.sha256))
+                guard Recording.contentID(data) == file.sha256 else { throw PlayerFailure("Damaged predecessor media") }
+                // Legacy v1 files may carry extensions excluded from v2.
+                return (try? PackageNES(data, metadata: info))?.program
+            }
             let previous = old.manifest.entityKinds, next = manifest.entityKinds
             guard old.retired.isDisjoint(with: next.keys),
                   previous.allSatisfy({ key, kind in next[key] == nil || next[key] == kind }) else {
                 throw PlayerFailure("Revision reuses a retired identity or changes its kind")
             }
             retired = old.retired.union(previous.keys.filter { next[$0] == nil })
-        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
-            // First installation.
         }
 
-        let state = InstalledCollection(manifest: manifest, generation: UUID(), retired: retired, metadata: metadata)
-        let media = dir.appendingPathComponent(state.generation.uuidString, isDirectory: true)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        // Measure each encoded index shard before writing. Account for block
+        // rounding of both the metadata and the corresponding media file.
+        let encoder = JSONEncoder()
+        var required = archive.payloadBytes + json.count + 8192 * manifest.files.count
+        for info in metadata.values { required += try encoder.encode(info).count }
+        try requireSpace(required)
+        let ref = Pointer(generation: UUID(), retired: retired, layout: 2)
+        let media = dir.appendingPathComponent(ref.generation.uuidString, isDirectory: true)
         try files.createDirectory(at: media, withIntermediateDirectories: true)
         var committed = false
         defer { if !committed { try? files.removeItem(at: media) } }
         var saved = Set<String>()
         for file in manifest.files where saved.insert(file.sha256).inserted {
+            try checkCancellation()
             guard let data = archive[file.path] else { throw PlayerFailure("Missing verified payload") }
             try data.write(to: media.appendingPathComponent(file.sha256))
+            try encoder.encode(metadata[file.path]!).write(to: media.appendingPathComponent(file.sha256 + ".json"))
         }
-        try JSONEncoder().encode(state).write(to: pointer(dir), options: .atomic)
+        try json.write(to: media.appendingPathComponent("manifest.json"))
+        try checkCancellation()
+        try encoder.encode(ref).write(to: pointer(dir), options: .atomic)
         committed = true
-        didCommit(state.id)
-        clean(dir, keeping: state.generation)
+        didPublish(InstalledCollection(manifest: manifest, generation: ref.generation, retired: retired, metadata: metadata))
+        didCommit(manifest.collection_id)
+        clean(dir, keeping: ref.generation)
         return true
     }
 
@@ -117,12 +217,16 @@ struct CollectionStore {
     }
 
     func recording(_ track: PackManifest.Track, in collection: InstalledCollection,
-                   inventory: [String: PackManifest.File], album: String? = nil) -> Recording? {
+                   inventory: [String: PackManifest.File], album: String? = nil, attribution: String? = nil) -> Recording? {
         guard let entry = inventory[track.file], let info = collection.metadata[track.file] else { return nil }
         let url = folder(collection.id).appendingPathComponent(collection.generation.uuidString)
             .appendingPathComponent(entry.sha256)
         return Recording(id: collection.recordingID(for: track), fileName: track.file, metadata: info,
-                         url: url, available: true, packageHash: entry.sha256, packageTitle: track.title,
+                         url: url, available: true, packageTiming: info.packageNES?.timing(for: track),
+                         packageTrack: track, packageComposer: track.composer,
+                         packageAuthor: info.packageNES?.authors.indices.contains(track.playerIndex) == true
+                            ? info.packageNES?.authors[track.playerIndex] : nil,
+                         packageAttribution: attribution ?? info.artist, provenance: entry, packageHash: entry.sha256, packageTitle: track.title,
                          packageTrackID: track.id, collectionID: collection.id, generation: collection.generation, packageAlbum: album)
     }
 }

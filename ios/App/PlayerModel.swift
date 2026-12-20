@@ -101,7 +101,7 @@ final class LibraryPlayer {
 
     func prepare(_ item: Recording, track: Int? = nil, continuingSession: Bool = false) throws {
         let data = try item.readForPlayback()
-        try playback.load(data, track: track, continuingSession: continuingSession)
+        try playback.load(data, track: track, continuingSession: continuingSession, packageTiming: item.packageTiming)
         selection = QueuedTrack(recording: item, track: playback.state.track)
     }
 
@@ -158,6 +158,13 @@ final class LibraryPlayer {
         try playback.play()
     }
 
+    func playQueue(_ authored: ListeningQueue.Authored) throws {
+        let previous = playback.hasPlayedSelection ? selection : nil
+        try start(authored.first)
+        queue.replace(with: authored)
+        if let previous { history.append(previous) }
+    }
+
     func enqueue(_ item: Recording, track: Int) {
         queue.append(QueuedTrack(recording: item, track: track))
     }
@@ -172,6 +179,44 @@ final class LibraryPlayer {
 
     func retireCollection(_ id: String) {
         discardTracks { $0.collectionID == id }
+    }
+
+    func migrate(_ package: CollectionCatalog, store: CollectionStore) throws {
+        func replacement(_ entry: QueuedTrack) -> QueuedTrack? {
+            guard entry.recording.collectionID == package.collection.id else { return entry }
+            guard let id = entry.recording.packageTrackID, let track = package.tracks[id],
+                  let recording = store.recording(track.manifest, in: package.collection, inventory: package.inventory,
+                                                  album: track.soundtrack.manifest.title,
+                                                  attribution: track.soundtrack.manifest.attribution) else { return nil }
+            return QueuedTrack(id: entry.id, recording: recording, track: track.manifest.playerIndex)
+        }
+        queue.rebind(replacement)
+        history = history.compactMap(replacement)
+        guard let old = selection, old.recording.collectionID == package.collection.id else { return }
+        guard let next = replacement(old) else {
+            playback.shutdown()
+            selection = nil
+            return
+        }
+        // Keep the live graph when the payload and resolved plan still match.
+        if old.recording.packageHash == next.recording.packageHash,
+           playback.matchesPlan(next.recording.packageTiming) {
+            selection = next
+            return
+        }
+        let state = playback.state
+        do {
+            try load(next)
+            if state.transport != .stopped {
+                try playback.play()
+                if state.transport == .paused { playback.pause() }
+                try playback.seek(to: state.elapsed)
+            }
+        } catch {
+            playback.shutdown()
+            selection = nil
+            throw error
+        }
     }
 
     func reconcileCollections(_ generations: [String: UUID]) {
@@ -288,6 +333,7 @@ final class PlayerModel: ObservableObject {
     private let preferences: ListeningPreferences
     let media: SystemMedia
     private let library: MusicLibrary
+    private var importProgress: Progress?
     private let libraryQueue = DispatchQueue(label: "CirrusRetro.library", qos: .userInitiated)
 
     init(applicationSupport: URL = FileManager.default.urls(for: .applicationSupportDirectory,
@@ -392,24 +438,39 @@ final class PlayerModel: ObservableObject {
                     }
                 }
                 self.libraryMessage = notices.isEmpty ? nil : notices.joined(separator: "\n")
+                self.importProgress = nil
                 self.importing = false
                 self.busy = false
             }
         }
     }
 
+    func cancelImport() { importProgress?.cancel() }
+
     func open(_ urls: [URL]) {
         guard !busy, !urls.isEmpty else { return }
+        let progress = Progress(totalUnitCount: Int64(urls.count))
+        importProgress = progress
         importing = true
+        let session = session
         updateLibrary { library, retire in
             var first: Recording?
             var added = 0, duplicates = 0, failed = 0
             var firstError: String?
             for url in urls {
+                if progress.isCancelled { firstError = "Import cancelled"; break }
                 do {
                     if url.pathExtension.lowercased() == "cirruspack" {
-                        let data = try MusicImport.fromFiles(url, limit: StoredArchive.limit)
-                        if try library.collections.install(data, didCommit: retire) { added += 1 } else { duplicates += 1 }
+                        if try library.collections.install(from: url, checkCancellation: {
+                            if progress.isCancelled { throw PlayerFailure("Import cancelled") }
+                        }, didPublish: { installed in
+                            if installed.manifest.schema_version == 2 {
+                                let catalog = CollectionCatalog(installed)
+                                session.playback.queue.sync {
+                                    session.perform { try $0.migrate(catalog, store: library.collections) }
+                                }
+                            } else { retire(installed.id) }
+                        }) { added += 1 } else { duplicates += 1 }
                         continue
                     }
                     let result = try library.add(MusicImport.fromFiles(url), fileName: url.lastPathComponent)
@@ -421,7 +482,7 @@ final class PlayerModel: ObservableObject {
                 }
             }
             var summary: String?
-            if duplicates > 0 || failed > 0 {
+            if duplicates > 0 || failed > 0 || progress.isCancelled {
                 summary = "Imported \(added) · Already in Library \(duplicates) · Failed \(failed)"
                 if let firstError { summary = "\(summary ?? "")\n\(firstError)" }
             }
@@ -448,6 +509,20 @@ final class PlayerModel: ObservableObject {
             self.enqueue(item, track: track)
         } else {
             play(item, track: track)
+        }
+    }
+
+    func playMusic(_ tracks: [PackManifest.Track], in collection: String) {
+        guard !busy else { return }
+        let catalog = catalog, store = library.collections, session = session
+        libraryQueue.async {
+            let entries = tracks.compactMap { track -> QueuedTrack? in
+                guard let item = catalog.resolveTrack(.package(collection: collection, track: track.id),
+                                                      collections: store) else { return nil }
+                return QueuedTrack(recording: item.recording, track: item.track)
+            }
+            guard let authored = ListeningQueue.Authored(entries) else { return }
+            session.playback.queue.async { session.perform { try $0.playQueue(authored) } }
         }
     }
 
