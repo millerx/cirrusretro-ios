@@ -271,6 +271,140 @@ final class PackageTests: XCTestCase {
         XCTAssertEqual(revised.tracks["beacon-high"]?.manifest.playerIndex, 1)
     }
 
+    func testCollectionGameSearchAndRoutesAcrossCommittedRevisions() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        let id = "listening-atlas"
+        XCTAssertTrue(try store.install(pack("hierarchy-r1")))
+        XCTAssertTrue(try store.install(pack("signal-grid")))
+        let catalog = LibraryCatalog(collections: try store.contents().items)
+        let package = try XCTUnwrap(catalog.packages[id])
+        XCTAssertEqual(package.games(matching: " \n ").map(\.id), ["atlas", "harbor"])
+        XCTAssertEqual(package.games(matching: "ÉＰＨＹＲ—atl").map(\.id), ["atlas"])
+        XCTAssertEqual(package.games(matching: "Amber   har").map(\.id), ["harbor"])
+        XCTAssertTrue(package.games(matching: "Sector 64").isEmpty)
+        XCTAssertTrue(package.games(matching: "Beacon").isEmpty) // track title, not a game
+        XCTAssertTrue(package.games(matching: "—").isEmpty)
+        XCTAssertEqual(catalog.search("Sector 64").map(\.id),
+                       [.route(.game(collection: "signal-grid", id: "sector-64"))])
+
+        let single = try XCTUnwrap(package.games(matching: "har").first)
+        let multi = try XCTUnwrap(package.games(matching: "zeph").first)
+        guard case .tracks(let harbor) = package.gameDestination(single.id),
+              case .soundtracks(let atlas) = package.gameDestination(multi.id) else {
+            return XCTFail("Expected direct tracks for Harbor and soundtrack choices for Atlas")
+        }
+        XCTAssertEqual(harbor.manifest.id, "harbor-suite")
+        XCTAssertEqual(atlas.soundtracks.map(\.id), ["atlas-suite", "atlas-extras"])
+        XCTAssertEqual(catalog.search("zeph").first?.id, .route(.game(collection: id, id: multi.id)))
+
+        // Transfer the extras to Harbor, preserving every soundtrack and track ID.
+        var updated = try members("hierarchy-r2")
+        let bytes = try XCTUnwrap(updated["manifest.json"])
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        var games = try XCTUnwrap(manifest["games"] as? [[String: Any]])
+        var atlasDiscs = try XCTUnwrap(games[1]["soundtracks"] as? [[String: Any]])
+        var harborDiscs = try XCTUnwrap(games[0]["soundtracks"] as? [[String: Any]])
+        harborDiscs.append(atlasDiscs.removeFirst())
+        games[0]["soundtracks"] = harborDiscs
+        games[1]["soundtracks"] = atlasDiscs
+        games[1]["title"] = "Zéphyr’s Atlas: Revised"
+        manifest["games"] = games
+        updated["manifest.json"] = try JSONSerialization.data(withJSONObject: manifest)
+        XCTAssertTrue(try store.install(archive(updated)))
+        let revised = try XCTUnwrap(LibraryCatalog(collections: try store.contents().items).packages[id])
+        XCTAssertNotEqual(revised.collection.generation, package.collection.generation)
+        XCTAssertEqual(revised.games(matching: "zephyrs atlas-rev").map(\.id), [multi.id])
+        XCTAssertTrue(revised.games(matching: "zephyr atlas").isEmpty)
+        guard case .soundtracks(let harbor) = revised.gameDestination(single.id),
+              case .tracks(let atlas) = revised.gameDestination(multi.id) else {
+            return XCTFail("Existing game IDs must use the current soundtrack counts")
+        }
+        XCTAssertEqual(harbor.soundtracks.map(\.id), ["harbor-suite", "atlas-extras"])
+        XCTAssertEqual(atlas.manifest.title, "Atlas Suite (revised)")
+        XCTAssertEqual(atlas.manifest.tracks.map(\.id), ["beacon-high", "beacon-low"])
+        XCTAssertNil(revised.gameDestination("unknown-game"))
+    }
+
+    func testSingleSoundtrackRetainsNativeTracksAndAuthoredQueue() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        var source = try members("nes-v2")
+        let bytes = try XCTUnwrap(source["manifest.json"])
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let games = try XCTUnwrap(manifest["games"] as? [[String: Any]])
+        var game = try XCTUnwrap(games.first)
+        var discs = try XCTUnwrap(game["soundtracks"] as? [[String: Any]])
+        let base = try XCTUnwrap(discs.firstIndex { $0["id"] as? String == "disc-base" })
+        var extras = game
+        extras["id"] = "game-extras"
+        extras["title"] = "Extras"
+        game["soundtracks"] = [discs.remove(at: base)]
+        extras["soundtracks"] = discs
+        manifest["games"] = [game, extras]
+        source["manifest.json"] = try JSONSerialization.data(withJSONObject: manifest)
+        XCTAssertTrue(try store.install(archive(source)))
+        let catalog = LibraryCatalog(collections: try store.contents().items)
+        let package = try XCTUnwrap(catalog.packages["multi-nsf"])
+        let result = try XCTUnwrap(package.games(matching: "imaginary").first)
+        guard case .tracks(let soundtrack) = package.gameDestination(result.id) else {
+            return XCTFail("Expected tracks from the game search result")
+        }
+        XCTAssertEqual(soundtrack.music.map(\.index), [2, 1, 2])
+        XCTAssertEqual(soundtrack.manifest.tracks.map(\.index), [1, 2, 3, 4])
+        let authored = try ListeningQueue.Authored(soundtrack.music.map { track in
+            let identity = TrackIdentity.package(collection: package.collection.id, track: track.id)
+            let selected = try XCTUnwrap(catalog.resolveTrack(identity, collections: store))
+            XCTAssertEqual(TrackIdentity(recording: selected.recording, track: selected.track), identity)
+            return QueuedTrack(recording: selected.recording, track: selected.track)
+        })
+        var queue = ListeningQueue()
+        queue.replace(with: try XCTUnwrap(authored))
+        XCTAssertEqual(queue.upcoming.map(\.track), [0, 1])
+        let effect = try XCTUnwrap(soundtrack.manifest.tracks.last)
+        let selected = try XCTUnwrap(catalog.resolveTrack(
+            .package(collection: package.collection.id, track: effect.id), collections: store))
+        let player = LibraryPlayer()
+        defer { player.playback.shutdown() }
+        try player.prepare(selected.recording, track: selected.track)
+        XCTAssertEqual(player.playback.state.track, 3)
+    }
+
+    func testCollectionGameSearchAtNESScale() throws {
+        // A metadata-only catalog at the installed collection's scale.
+        var files: [PackManifest.File] = []
+        let games = (0..<716).map { game in
+            let path = "music/study-\(game).nsfe"
+            files.append(.init(path: path, sha256: String(format: "%064d", game),
+                               source_region: "world", source: "Original study", rights: "Synthetic fixture"))
+            let count = game < 70 ? 30 : 29
+            let tracks: [PackManifest.Track] = (1...count).map { index in
+                .init(id: "track-\(game)-\(index)", title: "Native \(index)", file: path, index: index)
+            }
+            let disc = PackManifest.Soundtrack(id: "disc-\(game)", title: "Study \(game)", tracks: tracks)
+            return PackManifest.Game(id: "game-\(game)", title: "Séctor: \(game)", release_region: "world",
+                                     soundtracks: [disc])
+        }
+        let manifest = PackManifest(schema_version: 2, revision: 1, collection_id: "scale-study",
+                                    games: games, files: files, console: "nes")
+        let installed = InstalledCollection(manifest: manifest, generation: UUID(), retired: [], metadata: [:])
+        let package = try XCTUnwrap(LibraryCatalog(collections: [installed]).packages[installed.id])
+        XCTAssertEqual(package.inventory.count, 716)
+        XCTAssertEqual(package.tracks.count, 20_834)
+
+        let start = ContinuousClock.now
+        for _ in 0..<40 {
+            XCTAssertEqual(package.games(matching: "sec").count, 716)
+            XCTAssertEqual(package.games(matching: "sector-715").map(\.id), ["game-715"])
+            XCTAssertTrue(package.games(matching: "nonexistent").isEmpty)
+        }
+        let elapsed = ContinuousClock.now - start
+        print("716 soundtracks / 20,834 tracks: 120 scoped queries in \(elapsed)")
+        XCTAssertLessThan(elapsed, .seconds(1))
+    }
+
     func testLargeCollectionSearchAndNavigationTiming() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

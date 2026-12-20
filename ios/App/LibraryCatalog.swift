@@ -10,6 +10,11 @@ enum LibraryRoute: Hashable {
 }
 
 struct CollectionCatalog {
+    enum GameDestination {
+        case soundtracks(PackManifest.Game)
+        case tracks(Soundtrack)
+    }
+
     struct Soundtrack {
         let manifest: PackManifest.Soundtrack
         let gameTitle: String
@@ -26,9 +31,11 @@ struct CollectionCatalog {
     let soundtracks: [String: Soundtrack]
     let tracks: [String: Track]
     let inventory: [String: PackManifest.File]
+    private let gameTitles: [String]
 
     init(_ collection: InstalledCollection) {
         self.collection = collection
+        gameTitles = collection.manifest.games.map { LibrarySearchResult.gameKey($0.title) }
         inventory = Dictionary(collection.manifest.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         var games: [String: PackManifest.Game] = [:]
         var soundtracks: [String: Soundtrack] = [:]
@@ -47,6 +54,24 @@ struct CollectionCatalog {
         self.games = games
         self.soundtracks = soundtracks
         self.tracks = tracks
+    }
+
+    func games(matching query: String) -> [PackManifest.Game] {
+        let all = collection.manifest.games
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return all }
+        let needle = LibrarySearchResult.gameKey(query)
+        guard !needle.isEmpty else { return [] }
+        return zip(all, gameTitles).compactMap { game, title in
+            title.contains(needle) ? game : nil
+        }
+    }
+
+    func gameDestination(_ id: String) -> GameDestination? {
+        guard let game = games[id] else { return nil }
+        if game.soundtracks.count == 1, let soundtrack = soundtracks[game.soundtracks[0].id] {
+            return .tracks(soundtrack)
+        }
+        return .soundtracks(game)
     }
 }
 
@@ -70,6 +95,13 @@ struct LibrarySearchResult: Identifiable {
 
     fileprivate static func fold(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+    }
+
+    fileprivate static func gameKey(_ text: String) -> String {
+        // Treat apostrophes inside words as optional and other punctuation as separators.
+        fold(text).filter { $0 != "'" && $0 != "’" }
+            .split { $0.isWhitespace || $0.isPunctuation }
+            .joined(separator: " ")
     }
 }
 
