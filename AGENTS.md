@@ -54,3 +54,6 @@ See the [milestone runbook](docs/milestone-workflow.md) for supported handoffs a
 - Hard AI budget: owner's existing $100/month ChatGPT subscription. No paid API usage, extra credits, upgrades or new paid services without explicit approval. On quota exhaustion, preserve progress and wait for reset; do not bypass limits. Prefer economical models and bounded attempts.
 - Automate handoffs only through supported, verified capabilities; never assume a cloud session can be resumed programmatically. Keep credentials out of public repositories and untrusted PR workflows.
 
+## Physical iPhone ownership boundary
+- Only the owner may operate the physical iPhone. Do not launch or use iPhone Mirroring, remote-control the device, automate its UI, or interact with it on the owner's behalf, even if local permissions allow it.
+- Local Mac automation, simulator testing, protected TestFlight delivery and preparation of private packages for transfer remain authorized within existing policies. Provide concise instructions for any necessary physical device actions and await owner-reported acceptance.
