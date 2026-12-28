@@ -235,6 +235,81 @@ final class PackageTests: XCTestCase {
         XCTAssertFalse(try store.install(bytes))
     }
 
+    func testCollectionDisplayNamesAndDuplicateConsoles() {
+        func installed(_ id: String, console: String?) -> InstalledCollection {
+            let manifest = PackManifest(schema_version: console == nil ? 1 : 2, revision: 1,
+                                        collection_id: id, games: [], files: [], console: console)
+            return InstalledCollection(manifest: manifest, generation: UUID(), retired: [], metadata: [:])
+        }
+        let nes = installed("nes", console: "nes")
+        let snes = installed("super-famicom", console: "snes")
+        let genesis = installed("mega-drive", console: "genesis")
+        let legacy = installed("legacy-mix", console: nil)
+        let catalog = LibraryCatalog(collections: [nes, snes, genesis, legacy])
+        XCTAssertEqual(catalog.collectionDisplayName(for: nes.id), "Nintendo Entertainment System")
+        XCTAssertEqual(catalog.collectionDisplayName(for: snes.id), "Super Nintendo Entertainment System")
+        XCTAssertEqual(catalog.collectionDisplayName(for: genesis.id), "Sega Genesis")
+        XCTAssertEqual(catalog.collectionDisplayName(for: legacy.id), "legacy-mix")
+        XCTAssertEqual(catalog.search("  SEGA genesis ").map(\.id), [.route(.collection(genesis.id))])
+        XCTAssertEqual(catalog.search("mega-drive").map(\.title), ["Sega Genesis"])
+        XCTAssertEqual(catalog.search("legacy-mix").map(\.title), ["legacy-mix"])
+
+        let alternate = installed("nes-studies", console: "nes")
+        for order in [[nes, alternate], [alternate, nes]] {
+            let duplicates = LibraryCatalog(collections: order)
+            let results = duplicates.search("Nintendo Entertainment System")
+            XCTAssertEqual(duplicates.collectionDisplayName(for: nes.id), "Nintendo Entertainment System · nes")
+            XCTAssertEqual(duplicates.collectionDisplayName(for: alternate.id), "Nintendo Entertainment System · nes-studies")
+            XCTAssertEqual(results.map(\.title), order.map { duplicates.collectionDisplayName(for: $0.id) })
+            XCTAssertEqual(results.map(\.id), order.map { .route(.collection($0.id)) })
+        }
+    }
+
+    func testConsoleSearchContextAndIdentityAcrossV2Revisions() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        var source = try members("nes-v2")
+        let bytes = try XCTUnwrap(source["manifest.json"])
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        manifest["collection_id"] = "nes"
+        let revision = try XCTUnwrap(manifest["revision"] as? Int)
+        source["manifest.json"] = try JSONSerialization.data(withJSONObject: manifest)
+        XCTAssertTrue(try store.install(archive(source)))
+
+        let previous = LibraryCatalog(collections: try store.contents().items)
+        let name = "Nintendo Entertainment System"
+        let installed = try XCTUnwrap(previous.packages["nes"]?.collection)
+        let game = try XCTUnwrap(installed.manifest.games.first)
+        let disc = try XCTUnwrap(game.soundtracks.first)
+        let track = try XCTUnwrap(disc.tracks.first)
+        let identity = TrackIdentity.package(collection: "nes", track: track.id)
+        let before = try XCTUnwrap(previous.resolveTrack(identity, collections: store))
+
+        manifest["revision"] = revision + 1
+        source["manifest.json"] = try JSONSerialization.data(withJSONObject: manifest)
+        XCTAssertTrue(try store.install(archive(source)))
+        let current = LibraryCatalog(collections: try store.contents().items)
+        let after = try XCTUnwrap(current.resolveTrack(identity, collections: store))
+        XCTAssertNotEqual(before.recording.generation, after.recording.generation)
+        XCTAssertEqual(before.recording.id, after.recording.id)
+        XCTAssertEqual(TrackIdentity(recording: after.recording, track: after.track), identity)
+        XCTAssertEqual(before.track, after.track)
+
+        for (catalog, currentRevision) in [(previous, revision), (current, revision + 1)] {
+            XCTAssertEqual(catalog.collectionDisplayName(for: "nes"), name)
+            let collection = try XCTUnwrap(catalog.search(name).first)
+            XCTAssertEqual(collection.id, .route(.collection("nes")))
+            XCTAssertEqual(collection.title, name)
+            XCTAssertEqual(collection.context, "Collection · r\(currentRevision)")
+            XCTAssertEqual(catalog.search(game.title).first { $0.id == .route(.game(collection: "nes", id: game.id)) }?.context, name)
+            XCTAssertEqual(catalog.search(disc.title).first { $0.id == .route(.soundtrack(collection: "nes", id: disc.id)) }?.context,
+                           "\(name) › \(game.title)")
+            XCTAssertEqual(catalog.search(track.title).first { $0.id == .track(collection: "nes", id: track.id) }?.context,
+                           "\(name) › \(game.title) › \(disc.title)")
+        }
+    }
+
     func testHierarchySearchKeepsCuratedOrderAndStableRoutes() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
