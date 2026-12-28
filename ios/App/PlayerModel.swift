@@ -338,13 +338,13 @@ final class PlayerModel: ObservableObject {
 
     init(applicationSupport: URL = FileManager.default.urls(for: .applicationSupportDirectory,
                                                              in: .userDomainMask)[0],
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard, media: SystemMedia = SystemMedia()) {
         let preferences = ListeningPreferences(defaults: defaults)
         self.preferences = preferences
         favoriteIDs = preferences.favorites
         session = LibraryPlayer(preferences: preferences)
         library = MusicLibrary(applicationSupport: applicationSupport)
-        media = SystemMedia()
+        self.media = media
         player = session.snapshot
         session.publish = { [weak self] snapshot in
             DispatchQueue.main.async {

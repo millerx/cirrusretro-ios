@@ -1,5 +1,6 @@
 import AVFAudio
 import MediaPlayer
+import NowPlaying
 import XCTest
 @testable import CirrusRetro
 
@@ -415,14 +416,49 @@ final class PlaybackTests: XCTestCase {
         await fulfillment(of: [retried], timeout: 3)
     }
 
+    @available(iOS 27.0, *)
     @MainActor
-    func testIndividualImportOwnsSystemNowPlayingOnFirstPlayAndReplay() async throws {
+    private final class TestNowPlayingSession: NowPlayingSession {
+        let model: NativeNowPlaying.Model
+        var allowsSystemPromotion: Bool
+        let canBecomeApplicationPrimary = true
+        private(set) var isApplicationPrimary = false
+        private(set) var isSystemPrimary = false
+        private(set) var systemRequests = 0
+
+        init(model: NativeNowPlaying.Model, allowsSystemPromotion: Bool) {
+            self.model = model
+            self.allowsSystemPromotion = allowsSystemPromotion
+        }
+
+        func requestToBecomeApplicationPrimary() async throws {
+            isApplicationPrimary = true
+        }
+
+        func requestToBecomeSystemPrimary() async throws {
+            systemRequests += 1
+            guard allowsSystemPromotion else { throw MediaSessionError.internalFailure }
+            isApplicationPrimary = true
+            isSystemPrimary = true
+        }
+    }
+
+    @MainActor
+    func testIndividualImportRequestsNowPlayingOnFirstPlayAndReplay() async throws {
         guard #available(iOS 27.0, *) else { throw XCTSkip("Explicit system primacy requires iOS 27") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = MusicLibrary(applicationSupport: root)
         let pair = try library.add(fixture(), fileName: "Pulse pair.nsf").recording
-        let model = PlayerModel(applicationSupport: root)
+        var sessions: [TestNowPlayingSession] = []
+        let media = SystemMedia { player, diagnostics in
+            NativeNowPlaying(player: player, diagnostics: diagnostics) { model in
+                let session = TestNowPlayingSession(model: model, allowsSystemPromotion: !sessions.isEmpty)
+                sessions.append(session)
+                return session
+            }
+        }
+        let model = PlayerModel(applicationSupport: root, media: media)
         defer { model.stop() }
         func waitFor(_ description: String, _ condition: () -> Bool) async throws {
             let deadline = ContinuousClock.now + .seconds(8)
@@ -433,29 +469,47 @@ final class PlaybackTests: XCTestCase {
         }
         try await waitFor("Individual Imports loaded") { !model.busy && !model.recordings.isEmpty }
         let track = TrackIdentity.imported(recording: pair.id, track: 0)
-        for _ in 0..<2 {
+        let native = try XCTUnwrap(media.presentation as? NativeNowPlaying)
+        for attempt in 0..<2 {
             model.chooseTrack(track, enqueue: false)
-            try await waitFor("Pulse pair Track 1 is the primary system player") {
-                model.media.presentation?.isSystemPrimary == true &&
+            if attempt == 0 {
+                try await waitFor("The framework rejection was recorded") {
+                    media.diagnostics.report.contains("system primary request failed") &&
+                    model.player.transport(recordingID: pair.id, track: 0, generation: nil) == .playing
+                }
+                XCTAssertFalse(native.isSystemPrimary)
+                try XCTUnwrap(sessions.first).allowsSystemPromotion = true
+                native.requestPrimary()
+            }
+            try await waitFor("The requested session owns playback") {
+                native.isSystemPrimary &&
                 model.player.transport(recordingID: pair.id, track: 0, generation: nil) == .playing
             }
+            XCTAssertEqual(sessions.count, attempt + 1)
+            let session = try XCTUnwrap(sessions.last)
+            XCTAssertNotNil(session.model.content)
+            XCTAssertNotNil(session.model.playbackSnapshot)
+            XCTAssertFalse(session.model.commands.isEmpty)
             XCTAssertEqual(model.player.mediaTitle, "Pulse pair · Track 1")
-            let native = try XCTUnwrap(model.media.presentation as? NativeNowPlaying)
             let id = model.player.playback.playbackID
             try await native.run(.pause, id: id)
             try await waitFor("Pause reaches the library") {
                 model.player.transport(recordingID: pair.id, track: 0, generation: nil) == .paused
             }
+            let beforeResume = session.systemRequests
             try await native.run(.play, id: id)
-            try await waitFor("Resume reaches the library and system") {
-                model.player.playback.transport == .playing && model.media.presentation?.isSystemPrimary == true
+            try await waitFor("Resume requests promotion on the same session") {
+                model.player.playback.transport == .playing && native.isSystemPrimary && session.systemRequests > beforeResume
             }
             model.stop()
             try await waitFor("Stop clears both system ownership and the library indicator") {
                 model.player.playback.transport == .stopped &&
                 model.player.transport(recordingID: pair.id, track: 0, generation: nil) == nil &&
-                model.media.presentation?.isSystemPrimary == false
+                !native.isSystemPrimary
             }
+            XCTAssertNil(session.model.content)
+            XCTAssertNil(session.model.playbackSnapshot)
+            XCTAssertTrue(session.model.commands.isEmpty)
         }
 
         let report = model.media.playbackReport()
@@ -466,14 +520,17 @@ final class PlaybackTests: XCTestCase {
         XCTAssertFalse(report.contains("Pulse pair"))
 
         model.chooseTrack(track, enqueue: false)
-        try await waitFor("Third playback acquired") { model.media.presentation?.isSystemPrimary == true }
-        let native = try XCTUnwrap(model.media.presentation as? NativeNowPlaying)
+        try await waitFor("Third playback acquired") { native.isSystemPrimary }
+        XCTAssertEqual(sessions.count, 3)
+        let session = try XCTUnwrap(sessions.last)
+        let beforeAdvance = session.systemRequests
         let id = model.player.playback.playbackID
         model.chooseTrack(.imported(recording: pair.id, track: 1), enqueue: true)
         try await native.seek(to: 185, id: id)
         try await waitFor("Queue advanced on the same system session") {
-            model.player.mediaTitle == "Pulse pair · Track 2" && native.isSystemPrimary
+            model.player.mediaTitle == "Pulse pair · Track 2" && native.isSystemPrimary && session.systemRequests > beforeAdvance
         }
+        XCTAssertEqual(sessions.count, 3)
         do {
             try await native.seek(to: 185, id: id)
             XCTFail("An old Lock Screen scrub reached the replacement track")

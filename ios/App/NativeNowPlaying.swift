@@ -9,7 +9,22 @@ protocol MediaPresentation: AnyObject {
     var isSystemPrimary: Bool { get }
     func update(_ snapshot: PlayerSnapshot, at date: Date)
     func progress(_ state: PlaybackState, at date: Date)
+    func recordState(_ event: String)
+    func requestPrimary(playbackStarted: Bool)
 }
+
+@available(iOS 27.0, *)
+@MainActor
+protocol NowPlayingSession: AnyObject {
+    var canBecomeApplicationPrimary: Bool { get }
+    var isApplicationPrimary: Bool { get }
+    var isSystemPrimary: Bool { get }
+    func requestToBecomeApplicationPrimary() async throws
+    func requestToBecomeSystemPrimary() async throws
+}
+
+@available(iOS 27.0, *)
+extension MediaSession: NowPlayingSession {}
 
 // Cancellation cannot recall a primary request already submitted to iOS. Finish
 // that call before promoting the latest live session, even if Stop and replay
@@ -47,7 +62,7 @@ final class MediaPrimaryRequests {
 final class NativeNowPlaying: MediaPresentation {
     @Observable
     @MainActor
-    fileprivate final class Model: MediaSessionRepresentable {
+    final class Model: MediaSessionRepresentable {
         let id = UUID().uuidString
         var content: (any MediaContentRepresentable)?
         var playbackSnapshot: MediaPlaybackSnapshot?
@@ -56,7 +71,8 @@ final class NativeNowPlaying: MediaPresentation {
 
     private weak var player: LibraryPlayer?
     private var model: Model?
-    private var session: MediaSession<Model>?
+    private var session: (any NowPlayingSession)?
+    private let makeSession: @MainActor (Model) -> any NowPlayingSession
     private let primaryRequests = MediaPrimaryRequests()
     private let diagnostics: PlaybackDiagnostics
     private var lastPrimaryStatus: Bool?
@@ -66,9 +82,11 @@ final class NativeNowPlaying: MediaPresentation {
     private var transport = PlaybackState.Transport.stopped
     var isSystemPrimary: Bool { session?.isSystemPrimary == true }
 
-    init(player: LibraryPlayer, diagnostics: PlaybackDiagnostics) {
+    init(player: LibraryPlayer, diagnostics: PlaybackDiagnostics,
+         makeSession: @escaping @MainActor (Model) -> any NowPlayingSession = { MediaSession($0) }) {
         self.player = player
         self.diagnostics = diagnostics
+        self.makeSession = makeSession
     }
 
     func recordState(_ event: String) {
@@ -120,7 +138,7 @@ final class NativeNowPlaying: MediaPresentation {
                 try await self?.seek(to: time, id: id)
             }
         ]
-        if session == nil { session = MediaSession(model) }
+        if session == nil { session = makeSession(model) }
         if newItem || beganPlaying {
             recordState("published playback")
             requestPrimary(playbackStarted: true)

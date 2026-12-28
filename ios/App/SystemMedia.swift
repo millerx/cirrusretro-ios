@@ -131,12 +131,15 @@ final class SystemMedia {
 
     let diagnostics = PlaybackDiagnostics()
     @MainActor private(set) var presentation: MediaPresentation?
+    private let makeNativePresentation: (@MainActor (LibraryPlayer, PlaybackDiagnostics) -> any MediaPresentation)?
+
+    init(makeNativePresentation: (@MainActor (LibraryPlayer, PlaybackDiagnostics) -> any MediaPresentation)? = nil) {
+        self.makeNativePresentation = makeNativePresentation
+    }
 
     @MainActor
     func playbackReport() -> String {
-        if #available(iOS 27.0, *) {
-            (presentation as? NativeNowPlaying)?.recordState("report copied")
-        }
+        presentation?.recordState("report copied")
         return diagnostics.report
     }
 
@@ -145,7 +148,8 @@ final class SystemMedia {
         player.playback.reportAudio = { [diagnostics] in diagnostics.record($0) }
         observeAudio(for: player)
         if #available(iOS 27.0, *) {
-            let native = NativeNowPlaying(player: player, diagnostics: diagnostics)
+            let native = makeNativePresentation?(player, diagnostics)
+                ?? NativeNowPlaying(player: player, diagnostics: diagnostics)
             presentation = native
             player.presentMedia = { snapshot in
                 let date = Date()
@@ -160,7 +164,7 @@ final class SystemMedia {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
                     MainActor.assumeIsolated {
                         native.recordState(name.rawValue)
-                        if name == UIApplication.didBecomeActiveNotification { native.requestPrimary() }
+                        if name == UIApplication.didBecomeActiveNotification { native.requestPrimary(playbackStarted: false) }
                     }
                 })
             }
