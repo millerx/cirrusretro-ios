@@ -76,7 +76,8 @@ struct PlayerView: View {
             Section("Collections") {
                 ForEach(model.catalog.collections) { collection in
                     NavigationLink(value: LibraryRoute.collection(collection.id)) {
-                        LibraryTitle(title: collection.id, subtitle: "Revision \(collection.manifest.revision)")
+                        LibraryTitle(title: model.catalog.collectionDisplayName(for: collection.id),
+                                     subtitle: "Revision \(collection.manifest.revision)")
                     }
                 }
             }
@@ -261,7 +262,7 @@ private struct FavoritesView: View {
 
     private func unavailableDetails(for identity: TrackIdentity) -> String {
         switch identity {
-        case .package(let collection, let track): "\(collection) · \(track)"
+        case .package(let collection, let track): "\(model.catalog.collectionDisplayName(for: collection)) · \(track)"
         case .imported(_, let track): "Individual Imports · Track \(track + 1)"
         }
     }
@@ -291,6 +292,7 @@ private struct CollectionView: View {
 
     var body: some View {
         let collection = package.collection
+        let name = model.catalog.collectionDisplayName(for: collection.id)
         let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let games = package.games(matching: query)
         return List {
@@ -315,10 +317,12 @@ private struct CollectionView: View {
                 ContentUnavailableView("No matching games", systemImage: "magnifyingglass")
             }
         }
-        .navigationTitle(collection.id)
+        .navigationTitle(name)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search games")
         .confirmationDialog("Remove this collection and its offline music?", isPresented: $confirmingRemoval) {
             Button("Remove Collection", role: .destructive) { model.remove(collection) }
+        } message: {
+            Text(verbatim: name)
         }
     }
 }

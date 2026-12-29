@@ -108,6 +108,7 @@ struct LibrarySearchResult: Identifiable {
 struct LibraryCatalog {
     let collections: [InstalledCollection]
     let packages: [String: CollectionCatalog]
+    private let collectionDisplayNames: [String: String]
     private let recordingsByID: [Recording.ID: Recording]
     private let entries: [LibrarySearchResult]
 
@@ -115,16 +116,31 @@ struct LibraryCatalog {
         self.collections = collections
         recordingsByID = Dictionary(uniqueKeysWithValues: recordings.map { ($0.id, $0) })
         packages = Dictionary(uniqueKeysWithValues: collections.map { ($0.id, CollectionCatalog($0)) })
+        let baseNames = collections.map { collection in
+            switch collection.manifest.console {
+            case "nes": "Nintendo Entertainment System"
+            case "snes": "Super Nintendo Entertainment System"
+            case "genesis": "Sega Genesis"
+            default: collection.id
+            }
+        }
+        let nameCounts = Dictionary(baseNames.map { ($0, 1) }, uniquingKeysWith: +)
+        let names = Dictionary(uniqueKeysWithValues: zip(collections, baseNames).map { collection, name in
+            (collection.id, nameCounts[name, default: 0] > 1 ? "\(name) · \(collection.id)" : name)
+        })
+        collectionDisplayNames = names
         var entries: [LibrarySearchResult] = []
         for collection in collections {
             let id = collection.id
-            entries.append(.init(.route(.collection(id)), title: id, context: "Collection · r\(collection.manifest.revision)"))
+            let name = names[id, default: id]
+            entries.append(.init(.route(.collection(id)), title: name,
+                                 context: "Collection · r\(collection.manifest.revision)", keywords: [id]))
             for game in collection.manifest.games {
-                entries.append(.init(.route(.game(collection: id, id: game.id)), title: game.title, context: id))
+                entries.append(.init(.route(.game(collection: id, id: game.id)), title: game.title, context: name))
                 for soundtrack in game.soundtracks {
                     entries.append(.init(.route(.soundtrack(collection: id, id: soundtrack.id)),
-                                         title: soundtrack.title, context: "\(id) › \(game.title)"))
-                    let context = "\(id) › \(game.title) › \(soundtrack.title)"
+                                         title: soundtrack.title, context: "\(name) › \(game.title)"))
+                    let context = "\(name) › \(game.title) › \(soundtrack.title)"
                     for track in soundtrack.tracks {
                         entries.append(.init(.track(collection: id, id: track.id), title: track.title,
                                              context: context))
@@ -138,6 +154,10 @@ struct LibraryCatalog {
                                             item.fileName, item.metadata.format.rawValue]))
         }
         self.entries = entries
+    }
+
+    func collectionDisplayName(for id: String) -> String {
+        collectionDisplayNames[id, default: id]
     }
 
     func resolveTrack(_ id: TrackIdentity, collections: CollectionStore) -> (recording: Recording, track: Int)? {

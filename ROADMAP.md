@@ -19,6 +19,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | 5E · NES playback compatibility | 0.5.5 |
 | 5F · Cirruspack v2 import | 0.5.6 |
 | Maintenance · Library usability | 0.5.7 |
+| Maintenance · Console display names | 0.5.8 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
@@ -92,5 +93,6 @@ See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow
 | Maintenance · Media and seeking | 0.5.4 | Restore system media controls across Stop and Play. Scrub in the app, Control Center and Lock Screen. Verify each enabled profile with [original fixtures and iPhone checks](docs/media-seeking.md). |
 | M5E · NES playback compatibility (complete) | 0.5.5 | Native NSF and NSFe individual playback, native subsong identity, expansion audio, track timing and private compatibility checks. The owner [accepted TestFlight build 20 on iPhone](https://github.com/millerx/cirrusretro-ios/pull/17#issuecomment-7466135794) and [PR #17](https://github.com/millerx/cirrusretro-ios/pull/17) merged. See the [supported profiles](docs/nes-compatibility.md) and [remaining subsong issues](docs/nes-playback-issues-0.5.5.md). Package v2 integration is deferred. |
 | M5F · Cirruspack v2 import (complete) | 0.5.6 | Checked v1 migration, bounded native import, authored music queues and independent native selections. The owner accepted build 21 on iPhone, [PR #19](https://github.com/millerx/cirrusretro-ios/pull/19) merged, and Builder B6D is complete. The owner's NES collection is installed for ongoing use. See the [interoperability results](docs/cirruspack-v2.md). |
-| Maintenance · Library usability | 0.5.7 | Search games within a collection and open tracks directly for single-soundtrack games. Update in place and verify existing music, favorites and listening preferences on the owner's iPhone. See the [physical acceptance checklist](docs/milestone-5b.md#iphone-acceptance-for-057). |
+| Maintenance · Library usability (complete) | 0.5.7 | Search games within a collection and open tracks directly for single-soundtrack games. The owner confirmed playback and navigation on iPhone. [PR #20](https://github.com/millerx/cirrusretro-ios/pull/20) merged. |
+| Maintenance · Console display names | 0.5.8 | Display console names from Cirruspack v2 metadata throughout the library and search. Keep identifier labels for v1 and append collection IDs when installed collections share a console. Update in place and verify the NES library, favorites, preferences and playback on the owner's iPhone. |
 | M6 · UI polish (proposed) | 0.6.0 | Refine the verified library and playback experience. |
