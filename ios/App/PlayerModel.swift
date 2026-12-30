@@ -323,14 +323,12 @@ final class LibraryPlayer {
 final class PlayerModel: ObservableObject {
     @Published private(set) var player = PlayerSnapshot()
     @Published private(set) var recordings: [Recording] = []
-    @Published private(set) var favoriteIDs: [TrackIdentity]
     @Published private(set) var catalog = LibraryCatalog()
     @Published private(set) var busy = true
     @Published private(set) var importing = false
     @Published var libraryMessage: String?
 
     private let session: LibraryPlayer
-    private let preferences: ListeningPreferences
     let media: SystemMedia
     private let library: MusicLibrary
     private var importProgress: Progress?
@@ -340,8 +338,6 @@ final class PlayerModel: ObservableObject {
                                                              in: .userDomainMask)[0],
          defaults: UserDefaults = .standard, media: SystemMedia = SystemMedia()) {
         let preferences = ListeningPreferences(defaults: defaults)
-        self.preferences = preferences
-        favoriteIDs = preferences.favorites
         session = LibraryPlayer(preferences: preferences)
         library = MusicLibrary(applicationSupport: applicationSupport)
         self.media = media
@@ -499,12 +495,8 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    func resolveTrack(_ id: TrackIdentity) -> (recording: Recording, track: Int)? {
-        catalog.resolveTrack(id, collections: library.collections)
-    }
-
     func chooseTrack(_ id: TrackIdentity, enqueue: Bool) {
-        guard !busy, let (item, track) = resolveTrack(id) else { return }
+        guard !busy, let (item, track) = catalog.resolveTrack(id, collections: library.collections) else { return }
         if enqueue {
             self.enqueue(item, track: track)
         } else {
@@ -524,17 +516,6 @@ final class PlayerModel: ObservableObject {
             guard let authored = ListeningQueue.Authored(entries) else { return }
             session.playback.queue.async { session.perform { try $0.playQueue(authored) } }
         }
-    }
-
-    func toggleFavorite(_ id: TrackIdentity) {
-        var updated = favoriteIDs
-        if let index = updated.firstIndex(of: id) {
-            updated.remove(at: index)
-        } else {
-            updated.append(id)
-        }
-        preferences.favorites = updated
-        favoriteIDs = updated
     }
 
     func remove(_ item: Recording) {

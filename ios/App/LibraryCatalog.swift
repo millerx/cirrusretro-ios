@@ -5,7 +5,6 @@ enum LibraryRoute: Hashable {
     case game(collection: String, id: String)
     case soundtrack(collection: String, id: String)
     case imports
-    case favorites
     case recording(Recording.ID)
 }
 
