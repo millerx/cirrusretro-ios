@@ -62,7 +62,6 @@ struct PlayerView: View {
 
             NavigationStack { NowPlayingView(model: model) }
                 .tabItem { Label("Playback", systemImage: "play.circle") }
-                .badge(model.player.upcoming.count)
                 .tag(1)
         }
     }
@@ -138,7 +137,7 @@ private struct LibraryDestination: View {
             if let package = model.catalog.packages[id] {
                 switch package.gameDestination(gameID) {
                 case .tracks(let soundtrack):
-                    trackList(soundtrack, in: package.collection)
+                    SoundtrackView(model: model, collection: package.collection, soundtrack: soundtrack, showPlayback: showPlayback)
                 case .soundtracks(let game):
                     List(game.soundtracks) { soundtrack in
                         NavigationLink(value: LibraryRoute.soundtrack(collection: id, id: soundtrack.id)) {
@@ -154,7 +153,7 @@ private struct LibraryDestination: View {
             }
         case .soundtrack(let id, let soundtrackID):
             if let package = model.catalog.packages[id], let soundtrack = package.soundtracks[soundtrackID] {
-                trackList(soundtrack, in: package.collection)
+                SoundtrackView(model: model, collection: package.collection, soundtrack: soundtrack, showPlayback: showPlayback)
             } else {
                 ContentUnavailableView("Soundtrack unavailable", systemImage: "music.note.list")
             }
@@ -163,29 +162,6 @@ private struct LibraryDestination: View {
         case .recording(let id):
             RecordingView(model: model, id: id, showPlayback: showPlayback)
         }
-    }
-
-    private func trackList(_ soundtrack: CollectionCatalog.Soundtrack, in collection: InstalledCollection) -> some View {
-        let native = collection.manifest.schema_version == 2
-        return List {
-            if native {
-                let music = soundtrack.music
-                Section("Default music") {
-                    Button("Play music") { model.playMusic(music, in: collection.id) }
-                        .disabled(music.isEmpty || model.busy)
-                    ForEach(music.indices, id: \.self) { position in
-                        PackageTrackRow(model: model, collection: collection, track: music[position],
-                                        showPlayback: showPlayback)
-                    }
-                }
-            }
-            Section(native ? "All native tracks" : soundtrack.gameTitle) {
-                ForEach(soundtrack.manifest.tracks) { track in
-                    PackageTrackRow(model: model, collection: collection, track: track, showPlayback: showPlayback)
-                }
-            }
-        }
-        .navigationTitle(soundtrack.manifest.title)
     }
 
     private var individualImports: some View {
@@ -214,18 +190,66 @@ private struct LibraryDestination: View {
 
 }
 
+private struct SoundtrackView: View {
+    @ObservedObject var model: PlayerModel
+    let collection: InstalledCollection
+    let soundtrack: CollectionCatalog.Soundtrack
+    let showPlayback: () -> Void
+    @State private var section = SoundtrackSection.music
+
+    var body: some View {
+        let hasMusicSection = collection.manifest.schema_version == 2
+        let shownSection = hasMusicSection ? section : .everything
+        let scope = SoundtrackSectionID(collection: collection.id, soundtrack: soundtrack.manifest.id,
+                                        section: shownSection)
+        let tracks = soundtrack.tracks(in: shownSection)
+        List {
+            if hasMusicSection {
+                Picker("Soundtrack section", selection: $section) {
+                    ForEach(SoundtrackSection.allCases, id: \.self) { section in
+                        Text(section.rawValue).tag(section)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+            if shownSection == .music {
+                if tracks.isEmpty {
+                    Text("No tracks in Music").foregroundStyle(.secondary)
+                } else {
+                    Button("Play Music") {
+                        model.chooseTrack(at: SoundtrackPosition(section: scope, index: 0))
+                        showPlayback()
+                    }
+                    .disabled(model.busy)
+                }
+            }
+            ForEach(tracks.indices, id: \.self) { index in
+                PackageTrackRow(model: model, collection: collection, track: tracks[index],
+                                position: SoundtrackPosition(section: scope, index: index), showPlayback: showPlayback)
+            }
+        }
+        .navigationTitle(soundtrack.manifest.title)
+    }
+}
+
 private struct PackageTrackRow: View {
     @ObservedObject var model: PlayerModel
     let collection: InstalledCollection
     let track: PackManifest.Track
     var subtitle: String? = nil
+    var position: SoundtrackPosition? = nil
     let showPlayback: () -> Void
 
     var body: some View {
-        LibraryTrackRow(model: model, identity: .package(collection: collection.id, track: track.id),
-                        recordingID: collection.recordingID(for: track), track: track.playerIndex,
-                        generation: collection.generation, title: track.title,
-                        subtitle: subtitle, showPlayback: showPlayback)
+        LibraryTrackRow(model: model, recordingID: collection.recordingID(for: track), track: track.playerIndex,
+                        generation: collection.generation, position: position, title: track.title, subtitle: subtitle) {
+            if let position {
+                model.chooseTrack(at: position)
+            } else {
+                model.chooseTrack(.package(collection: collection.id, track: track.id))
+            }
+            showPlayback()
+        }
     }
 }
 
@@ -290,17 +314,17 @@ private struct CollectionView: View {
 
 private struct LibraryTrackRow: View {
     @ObservedObject var model: PlayerModel
-    let identity: TrackIdentity
     let recordingID: Recording.ID
     let track: Int
     let generation: UUID?
+    var position: SoundtrackPosition? = nil
 
     let title: String
     var subtitle: String? = nil
-    let showPlayback: () -> Void
+    let play: () -> Void
 
     private var transport: PlaybackState.Transport? {
-        model.player.transport(recordingID: recordingID, track: track, generation: generation)
+        model.player.transport(recordingID: recordingID, track: track, generation: generation, position: position)
     }
 
     private var symbol: String {
@@ -320,35 +344,19 @@ private struct LibraryTrackRow: View {
     }
 
     var body: some View {
-        HStack {
-            Button {
-                model.chooseTrack(identity, enqueue: false)
-                showPlayback()
-            } label: {
-                Label {
-                    LibraryTitle(title: title, subtitle: subtitle)
-                } icon: {
-                    Image(systemName: symbol)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+        Button(action: play) {
+            Label {
+                LibraryTitle(title: title, subtitle: subtitle)
+            } icon: {
+                Image(systemName: symbol)
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(playLabel)
-            .accessibilityHint(subtitle ?? "")
-            .accessibilityValue(transport?.rawValue ?? "")
-
-            Button {
-                model.chooseTrack(identity, enqueue: true)
-            } label: {
-                Image(systemName: "text.badge.plus")
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Add \(title) to queue")
-            .accessibilityHint(subtitle ?? "")
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(playLabel)
+        .accessibilityHint(subtitle ?? "")
+        .accessibilityValue(transport?.rawValue ?? "")
         .disabled(model.busy)
     }
 }
@@ -373,11 +381,12 @@ private struct RecordingView: View {
                 if item.available {
                     Section("Tracks") {
                         ForEach(metadata.displayOrder, id: \.self) { track in
-                            LibraryTrackRow(model: model, identity: .imported(recording: item.id, track: track),
-                                            recordingID: item.id, track: track, generation: nil,
+                            LibraryTrackRow(model: model, recordingID: item.id, track: track, generation: nil,
                                             title: metadata.trackName(track),
-                                            subtitle: metadata.soundEffects?.contains(track) == true ? "Sound effect" : nil,
-                                            showPlayback: showPlayback)
+                                            subtitle: metadata.soundEffects?.contains(track) == true ? "Sound effect" : nil) {
+                                model.chooseTrack(.imported(recording: item.id, track: track))
+                                showPlayback()
+                            }
                         }
                     }
                     .disabled(model.busy)
@@ -494,6 +503,19 @@ private struct NowPlayingView: View {
                         Button("Play", action: model.play)
                     }
                     Button("Stop", action: model.stop).disabled(playback.transport == .stopped)
+                    HStack {
+                        Button(action: model.previous) {
+                            Label("Previous Track", systemImage: "backward.end.fill").labelStyle(.iconOnly)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .disabled(model.busy || !snapshot.canGoBack)
+                        Button(action: model.next) {
+                            Label("Next Track", systemImage: "forward.end.fill").labelStyle(.iconOnly)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .disabled(model.busy || !snapshot.canAdvance)
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
             if let message = snapshot.message { Text(message) }
@@ -502,25 +524,6 @@ private struct NowPlayingView: View {
                 Picker("Repeat", selection: Binding(get: { model.player.repeatMode }, set: model.setRepeatMode)) {
                     ForEach(RepeatMode.allCases, id: \.self) { mode in
                         Text(mode.title).tag(mode)
-                    }
-                }
-            }
-            Section("Up Next") {
-                if snapshot.canAdvance {
-                    Button("Play Next", action: model.next).disabled(model.busy)
-                }
-                if snapshot.canGoBack {
-                    Button("Play Previous", action: model.previous).disabled(model.busy)
-                }
-                if snapshot.upcoming.isEmpty {
-                    Text("Queue is empty").foregroundStyle(.secondary)
-                } else {
-                    ForEach(snapshot.upcoming) { item in
-                        LibraryTitle(title: item.recording.title,
-                                     subtitle: item.recording.packageAlbum ?? item.recording.metadata.trackName(item.track))
-                        .swipeActions {
-                            Button("Remove", role: .destructive) { model.dequeue(item.id) }
-                        }
                     }
                 }
             }

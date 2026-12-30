@@ -37,8 +37,8 @@
         FB5300000000000000000001 = {isa = PBXBuildFile; fileRef = FA5300000000000000000001; };
         FA5100000000000000000001 /* Packages */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Packages; sourceTree = "<group>"; };
         FB5100000000000000000001 = {isa = PBXBuildFile; fileRef = FA5100000000000000000001; };
-		FA5400000000000000000001 /* ListeningQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningQueue.swift; sourceTree = "<group>"; };
-		FB5400000000000000000001 /* ListeningQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA5400000000000000000001; };
+		FA5400000000000000000001 /* PlaybackSequence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSequence.swift; sourceTree = "<group>"; };
+		FB5400000000000000000001 /* PlaybackSequence.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA5400000000000000000001; };
 		FA5000000000000000000003 /* LibraryCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCatalog.swift; sourceTree = "<group>"; };
 		FB5000000000000000000003 = {isa = PBXBuildFile; fileRef = FA5000000000000000000003; };
 		FA5000000000000000000002 /* CollectionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionStore.swift; sourceTree = "<group>"; };
@@ -263,7 +263,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "App/Bridge.h";
 				OTHER_LDFLAGS = ("$(inherited)", "-lCirrusNSF", "-lc++", "-lz", "-weak_framework", NowPlaying);
 				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Generated/$(PLATFORM_NAME)");
-				MARKETING_VERSION = 0.5.9;
+				MARKETING_VERSION = 0.5.10;
 				INFOPLIST_FILE = App/Info.plist;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -280,7 +280,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = "App/Bridge.h";
 				OTHER_LDFLAGS = ("$(inherited)", "-lCirrusNSF", "-lc++", "-lz", "-weak_framework", NowPlaying);
 				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Generated/$(PLATFORM_NAME)");
-				MARKETING_VERSION = 0.5.9;
+				MARKETING_VERSION = 0.5.10;
 				INFOPLIST_FILE = App/Info.plist;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

@@ -20,7 +20,8 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | 5F · Cirruspack v2 import | 0.5.6 |
 | Maintenance · Library usability | 0.5.7 |
 | Maintenance · Console display names | 0.5.8 |
-| Maintenance · Feature simplification | 0.5.9 |
+| Maintenance · Feature simplification (complete) | 0.5.9 |
+| Maintenance · Playback simplification | 0.5.10 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
@@ -96,5 +97,6 @@ See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow
 | M5F · Cirruspack v2 import (complete) | 0.5.6 | Checked v1 migration, bounded native import, authored music queues and independent native selections. The owner accepted build 21 on iPhone, [PR #19](https://github.com/millerx/cirrusretro-ios/pull/19) merged, and Builder B6D is complete. The owner's NES collection is installed for ongoing use. See the [interoperability results](docs/cirruspack-v2.md). |
 | Maintenance · Library usability (complete) | 0.5.7 | Search games within a collection and open tracks directly for single-soundtrack games. The owner confirmed playback and navigation on iPhone. [PR #20](https://github.com/millerx/cirrusretro-ios/pull/20) merged. |
 | Maintenance · Console display names (complete) | 0.5.8 | Display console names from Cirruspack v2 metadata throughout the library and search. Keep identifier labels for v1 and append collection IDs when installed collections share a console. Update in place and verify the NES library, favorites, preferences and playback on the owner's iPhone. |
-| Maintenance · Feature simplification | 0.5.9 | Permanently remove Favorites from Library and Playback. Verify an in-place upgrade preserves collections, revisions, individual imports, Shuffle, Repeat and playback. M6 proceeds with the simplified feature set. |
+| Maintenance · Feature simplification (complete) | 0.5.9 | Favorites retired from Library and Playback. The owner accepted the in-place upgrade on iPhone and [PR #22](https://github.com/millerx/cirrusretro-ios/pull/22) merged. |
+| Maintenance · Playback simplification | 0.5.10 | Retire custom queues and Up Next. Selecting a track starts a sequence scoped to its soundtrack’s Music or Everything section. Verify in-app and system transport, listening preferences, and an in-place upgrade on the owner’s iPhone. |
 | M6 · UI polish (proposed) | 0.6.0 | Refine the verified library and playback experience. |
