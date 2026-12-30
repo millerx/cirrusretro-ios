@@ -519,53 +519,55 @@ final class PackageTests: XCTestCase {
                      indexing, search, navigation))
     }
 
-    func testFavoriteIdentityResolvesAcrossRevisionsAndMissingMedia() throws {
+    @MainActor
+    func testUpgradeWithLegacyFavoritesPreservesLibraryAndListeningPreferences() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let suite = "CirrusRetroFavorites.\(UUID())"
+        let suite = "CirrusRetroUpgrade.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+
         let library = MusicLibrary(applicationSupport: root)
-        let store = library.collections
-        let r1 = try pack("pitch-r1")
-        let raw = try XCTUnwrap(StoredArchive(r1)["music/pulse.nsf"])
-        let loose = try library.add(raw, fileName: "pair.nsf").recording
-        try store.install(r1)
-        func catalog() throws -> LibraryCatalog {
-            let contents = try library.contents()
-            return LibraryCatalog(collections: contents.collections, recordings: contents.recordings)
+        let package = try pack("nes-v2")
+        let raw = try XCTUnwrap(StoredArchive(package)["music/study.nsf"])
+        let imported = try library.add(raw, fileName: "study.nsf").recording
+        XCTAssertTrue(try library.collections.install(package))
+        let installed = try XCTUnwrap(library.collections.contents().items.first)
+
+        // Seed the serialized 0.5.8 preferences independently of the current app types.
+        let favorites = """
+        [
+          {"package":{"collection":"multi-nsf","track":"track-2"}},
+          {"imported":{"recording":"\(imported.id)","track":1}},
+          {"package":{"collection":"removed-console","track":"missing"}}
+        ]
+        """
+        defaults.set(Data(favorites.utf8), forKey: "listening.favorites")
+        defaults.set(true, forKey: "listening.shuffle")
+        defaults.set("one", forKey: "listening.repeat")
+
+        let model = PlayerModel(applicationSupport: root, defaults: defaults)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while model.busy && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
         }
-        let first = try catalog()
-        let packageID = TrackIdentity.package(collection: "pitch-pair", track: "low")
-        let looseID = TrackIdentity(recording: loose, track: 1)
-        let low = try XCTUnwrap(first.resolveTrack(packageID, collections: store))
-        XCTAssertEqual(TrackIdentity(recording: low.recording, track: low.track), packageID)
-        XCTAssertEqual(low.track, 0)
-        let favorites = ListeningPreferences(defaults: defaults)
-        favorites.favorites = [packageID, looseID]
+        XCTAssertFalse(model.busy)
+        XCTAssertNil(model.libraryMessage)
+        XCTAssertTrue(model.player.shuffle)
+        XCTAssertEqual(model.player.repeatMode, .one)
+        XCTAssertTrue(model.player.upcoming.isEmpty)
+        XCTAssertEqual(model.recordings.map(\.id), [imported.id])
+        XCTAssertEqual(try XCTUnwrap(model.recordings.first).readForPlayback(), raw)
 
-        try store.install(pack("pitch-r2"))
-        let revised = try catalog()
-        let updatedLow = try XCTUnwrap(revised.resolveTrack(packageID, collections: store))
-        XCTAssertNotEqual(updatedLow.recording.generation, low.recording.generation)
-        XCTAssertEqual(TrackIdentity(recording: updatedLow.recording, track: updatedLow.track), packageID)
-        XCTAssertEqual(try updatedLow.recording.readForPlayback(), raw)
-        XCTAssertNil(revised.resolveTrack(.package(collection: "other", track: "low"), collections: store))
-
-        try store.remove(XCTUnwrap(revised.collections.first))
-        try FileManager.default.removeItem(at: loose.url)
-        let missing = try catalog()
-        XCTAssertNil(missing.resolveTrack(packageID, collections: store))
-        XCTAssertNil(missing.resolveTrack(looseID, collections: store))
-        XCTAssertEqual(favorites.favorites, [packageID, looseID])
-
-        try store.install(r1)
-        try library.add(raw, fileName: "reimported.nsf")
-        let restored = try catalog()
-        XCTAssertNotNil(restored.resolveTrack(packageID, collections: store))
-        XCTAssertEqual(restored.resolveTrack(looseID, collections: store)?.track, 1)
-        XCTAssertEqual(restored.resolveTrack(looseID, collections: store)?.recording.id, loose.id)
-        XCTAssertNil(restored.resolveTrack(.imported(recording: loose.id, track: 2), collections: store))
+        let reopened = try XCTUnwrap(model.catalog.packages[installed.id]?.collection)
+        XCTAssertEqual(reopened.id, installed.id)
+        XCTAssertEqual(reopened.manifest.revision, installed.manifest.revision)
+        XCTAssertEqual(reopened.generation, installed.generation)
+        XCTAssertEqual(model.catalog.collectionDisplayName(for: reopened.id), "Nintendo Entertainment System")
+        let selected = try XCTUnwrap(model.catalog.resolveTrack(
+            .package(collection: reopened.id, track: "track-2"), collections: library.collections))
+        XCTAssertEqual(selected.track, 1)
+        XCTAssertEqual(try selected.recording.readForPlayback(), raw)
     }
 
     func testOfflineInstallUpgradeConflictAndRemoval() throws {

@@ -12,7 +12,7 @@ enum RepeatMode: String, CaseIterable {
     }
 }
 
-enum TrackIdentity: Codable, Hashable {
+enum TrackIdentity: Hashable {
     case package(collection: String, track: String)
     case imported(recording: Recording.ID, track: Int)
 
@@ -36,20 +36,6 @@ struct ListeningPreferences {
     var repeatMode: RepeatMode {
         get { defaults.string(forKey: "listening.repeat").flatMap(RepeatMode.init(rawValue:)) ?? .off }
         nonmutating set { defaults.set(newValue.rawValue, forKey: "listening.repeat") }
-    }
-
-    var favorites: [TrackIdentity] {
-        get {
-            guard let data = defaults.data(forKey: "listening.favorites"),
-                  let ids = try? JSONDecoder().decode([TrackIdentity].self, from: data) else { return [] }
-            var seen = Set<TrackIdentity>()
-            return ids.filter { seen.insert($0).inserted }
-        }
-        nonmutating set {
-            if let data = try? JSONEncoder().encode(newValue) {
-                defaults.set(data, forKey: "listening.favorites")
-            }
-        }
     }
 }
 

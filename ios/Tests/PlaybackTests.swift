@@ -73,18 +73,11 @@ final class PlaybackTests: XCTestCase {
         let preferences = ListeningPreferences(defaults: defaults)
         XCTAssertFalse(preferences.shuffle)
         XCTAssertEqual(preferences.repeatMode, .off)
-        XCTAssertTrue(preferences.favorites.isEmpty)
-        let ids: [TrackIdentity] = [
-            .package(collection: "first", track: "low"),
-            .package(collection: "second", track: "low"),
-            .imported(recording: "persistent-id", track: 1)
-        ]
         let player = LibraryPlayer(preferences: preferences, randomIndex: { $0.lowerBound })
         player.playback.queue.sync {
             player.setShuffle(true)
             player.setRepeatMode(.one)
         }
-        preferences.favorites = ids + [ids[0]]
 
         let reopened = ListeningPreferences(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         let second = LibraryPlayer(preferences: reopened)
@@ -93,13 +86,8 @@ final class PlaybackTests: XCTestCase {
             XCTAssertEqual(second.snapshot.repeatMode, .one)
             XCTAssertTrue(second.snapshot.upcoming.isEmpty)
         }
-        XCTAssertEqual(reopened.favorites, ids)
-        reopened.favorites.removeFirst()
-        XCTAssertEqual(preferences.favorites, Array(ids.dropFirst()))
         defaults.set("future-mode", forKey: "listening.repeat")
-        defaults.set(Data([0xff]), forKey: "listening.favorites")
         XCTAssertEqual(reopened.repeatMode, .off)
-        XCTAssertTrue(reopened.favorites.isEmpty)
         XCTAssertTrue(reopened.shuffle)
     }
 

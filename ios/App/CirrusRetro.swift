@@ -69,9 +69,6 @@ struct PlayerView: View {
 
     @ViewBuilder
     private var librarySections: some View {
-        NavigationLink(value: LibraryRoute.favorites) {
-            Label("Favorites", systemImage: "heart")
-        }
         if !model.catalog.collections.isEmpty {
             Section("Collections") {
                 ForEach(model.catalog.collections) { collection in
@@ -163,8 +160,6 @@ private struct LibraryDestination: View {
             }
         case .imports:
             individualImports
-        case .favorites:
-            FavoritesView(model: model, showPlayback: showPlayback)
         case .recording(let id):
             RecordingView(model: model, id: id, showPlayback: showPlayback)
         }
@@ -234,40 +229,6 @@ private struct PackageTrackRow: View {
     }
 }
 
-private struct FavoritesView: View {
-    @ObservedObject var model: PlayerModel
-    let showPlayback: () -> Void
-
-    var body: some View {
-        List {
-            if model.favoriteIDs.isEmpty {
-                ContentUnavailableView("No favorites", systemImage: "heart")
-            }
-            ForEach(model.favoriteIDs, id: \.self) { identity in
-                if let (recording, track) = model.resolveTrack(identity) {
-                    LibraryTrackRow(model: model, identity: identity, recordingID: recording.id,
-                                    track: track, generation: recording.generation, title: recording.title,
-                                    subtitle: recording.packageAlbum ?? recording.metadata.trackName(track), showPlayback: showPlayback)
-                } else {
-                    HStack {
-                        LibraryTitle(title: "Track unavailable", subtitle: unavailableDetails(for: identity))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        FavoriteButton(model: model, identity: identity, title: "unavailable track")
-                    }
-                }
-            }
-        }
-        .navigationTitle("Favorites")
-    }
-
-    private func unavailableDetails(for identity: TrackIdentity) -> String {
-        switch identity {
-        case .package(let collection, let track): "\(model.catalog.collectionDisplayName(for: collection)) · \(track)"
-        case .imported(_, let track): "Individual Imports · Track \(track + 1)"
-        }
-    }
-}
-
 private struct LibraryTitle: View {
     let title: String
     let subtitle: String?
@@ -324,26 +285,6 @@ private struct CollectionView: View {
         } message: {
             Text(verbatim: name)
         }
-    }
-}
-
-private struct FavoriteButton: View {
-    @ObservedObject var model: PlayerModel
-    let identity: TrackIdentity
-    let title: String
-
-    var body: some View {
-        let isFavorite = model.favoriteIDs.contains(identity)
-        Button {
-            model.toggleFavorite(identity)
-        } label: {
-            Image(systemName: isFavorite ? "heart.fill" : "heart")
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(isFavorite ? "Remove \(title) from Favorites" : "Add \(title) to Favorites")
-        .accessibilityValue(isFavorite ? "Favorited" : "")
     }
 }
 
@@ -407,8 +348,6 @@ private struct LibraryTrackRow: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("Add \(title) to queue")
             .accessibilityHint(subtitle ?? "")
-
-            FavoriteButton(model: model, identity: identity, title: title)
         }
         .disabled(model.busy)
     }
@@ -498,14 +437,7 @@ private struct NowPlayingView: View {
         List {
             if let recording = snapshot.recording {
                 Section("Now Playing") {
-                    HStack {
-                        Text(verbatim: recording.title)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        FavoriteButton(model: model, identity: TrackIdentity(recording: recording, track: playback.track),
-                                       title: recording.collectionID == nil
-                                       ? "\(recording.title), track \(playback.track + 1)" : recording.title)
-                            .disabled(model.busy)
-                    }
+                    Text(verbatim: recording.title)
                     if recording.collectionID == nil {
                         Picker("Track", selection: Binding(get: { playback.track }, set: model.select)) {
                             ForEach(recording.metadata.displayOrder, id: \.self) { track in
