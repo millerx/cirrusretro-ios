@@ -18,6 +18,10 @@ struct CollectionCatalog {
         let manifest: PackManifest.Soundtrack
         let gameTitle: String
         let music: [PackManifest.Track]
+
+        func tracks(in section: SoundtrackSection) -> [PackManifest.Track] {
+            section == .music ? music : manifest.tracks
+        }
     }
 
     struct Track {
@@ -157,6 +161,28 @@ struct LibraryCatalog {
 
     func collectionDisplayName(for id: String) -> String {
         collectionDisplayNames[id, default: id]
+    }
+
+    func playbackSequence(at selection: SoundtrackPosition, collections: CollectionStore) -> PlaybackSequence? {
+        let section = selection.section
+        guard let package = packages[section.collection],
+              let soundtrack = package.soundtracks[section.soundtrack] else { return nil }
+        let entries = soundtrack.tracks(in: section.section).map { track -> PlaybackTrack? in
+            guard let item = collections.recording(track, in: package.collection, inventory: package.inventory,
+                                                   album: soundtrack.manifest.title,
+                                                   attribution: soundtrack.manifest.attribution) else { return nil }
+            return PlaybackTrack(recording: item, track: track.playerIndex)
+        }
+        return PlaybackSequence(entries, startingAt: selection.index, section: section)
+    }
+
+    func nativePosition(collection: String, track id: String) -> SoundtrackPosition? {
+        guard let track = packages[collection]?.tracks[id],
+              let index = track.soundtrack.manifest.tracks.firstIndex(where: { $0.id == id }) else { return nil }
+        return SoundtrackPosition(section: SoundtrackSectionID(collection: collection,
+                                                              soundtrack: track.soundtrack.manifest.id,
+                                                              section: .everything),
+                                  index: index)
     }
 
     func resolveTrack(_ id: TrackIdentity, collections: CollectionStore) -> (recording: Recording, track: Int)? {

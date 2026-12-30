@@ -38,7 +38,6 @@ final class Playback {
     private var handle: OpaquePointer?
     private var output: CRAudioOutput?
     private let makeOutput: () -> CRAudioOutput
-    private(set) var hasPlayedSelection = false
     private var playedThroughExternalOutput = false
     private var sessionActive = false
     private(set) var resumeAfterInterruption = false
@@ -83,7 +82,8 @@ final class Playback {
 
     // Preserve the current selection/output if a replacement fails validation or saving.
     func load(_ data: Data, saveTo url: URL? = nil, track: Int? = nil,
-              continuingSession: Bool = false, packageTiming: cr_track_timing? = nil) throws {
+              continuingSession: Bool = false, packageTiming: cr_track_timing? = nil,
+              requireNonzeroDuration: Bool = false) throws {
         let candidate = try Self.open(data)
         var adopted = false
         defer { if !adopted { cr_music_close(candidate) } }
@@ -99,6 +99,9 @@ final class Playback {
         } else {
             selectionPlan = try playbackPlan(candidate, track: selectedTrack, limit: info.frame_limit)
         }
+        if requireNonzeroDuration, selectionPlan.total_frames == 0 {
+            throw PlayerFailure("This track has an authored duration of zero.")
+        }
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
@@ -109,7 +112,6 @@ final class Playback {
         plan = selectionPlan
         decoderLimit = info.frame_limit
         handle = candidate
-        hasPlayedSelection = false
         adopted = true
         transportState = PlaybackState(title: metadata.title, artist: metadata.artist,
                               copyright: metadata.copyright, track: selectedTrack,
@@ -161,7 +163,6 @@ final class Playback {
         releaseOutput()
         cr_music_close(handle)
         handle = nil
-        hasPlayedSelection = false
         transportState = PlaybackState()
     }
 
@@ -232,7 +233,6 @@ final class Playback {
         let selectionPlan = try playbackPlan(handle, track: track, limit: decoderLimit)
         let restart = transportState.transport == .playing
         releaseOutput(deactivate: !restart)
-        hasPlayedSelection = false
         plan = selectionPlan
         transportState.duration = Double(plan.total_frames) / Double(CR_MUSIC_RATE)
         transportState.track = track
@@ -290,7 +290,6 @@ final class Playback {
         try audio.engine.start()
         reportAudio?("engine started item \(transportState.playbackID.uuidString.prefix(8))")
         playedThroughExternalOutput = externalOutput
-        hasPlayedSelection = true
         transportState.transport = .playing
         let clock = DispatchSource.makeTimerSource(queue: queue)
         clock.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))

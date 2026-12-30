@@ -148,16 +148,6 @@ struct Recording: Identifiable {
         return metadata.title.isEmpty ? fileName : metadata.title
     }
 
-    func neighbor(of native: Int, offset: Int) -> Int? {
-        guard collectionID == nil else { return nil }
-        if let order = metadata.nativeOrder {
-            guard let row = order.firstIndex(of: native), order.indices.contains(row + offset) else { return nil }
-            return order[row + offset]
-        }
-        let target = native + offset
-        return (0..<metadata.trackCount).contains(target) ? target : nil
-    }
-
     func mediaTitle(track: Int) -> String {
         if collectionID == nil {
             if let label = metadata.trackLabel(track) { return label }

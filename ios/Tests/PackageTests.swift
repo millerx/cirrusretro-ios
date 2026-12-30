@@ -65,16 +65,20 @@ final class PackageTests: XCTestCase {
         XCTAssertEqual(package.tracks.count, 16)
         let saved = try XCTUnwrap(catalog.resolveTrack(.package(collection: "multi-nsf", track: "track-2"), collections: fresh))
         XCTAssertEqual(saved.track, 1)
-        let entry = QueuedTrack(recording: saved.recording, track: saved.track)
-        let duplicate = QueuedTrack(recording: saved.recording, track: saved.track)
-        let large = Array(repeating: entry, count: 8192).map { QueuedTrack(recording: $0.recording, track: $0.track) }
-        let authored = try XCTUnwrap(ListeningQueue.Authored([entry, duplicate] + large))
-        var queue = ListeningQueue()
-        queue.setShuffle(true)
-        queue.replace(with: authored)
-        XCTAssertEqual(Set(queue.upcoming.map(\.id)), Set(([duplicate] + large).map(\.id)))
-        queue.setShuffle(false)
-        XCTAssertEqual(queue.upcoming.map(\.id), ([duplicate] + large).map(\.id))
+        let entry = PlaybackTrack(recording: saved.recording, track: saved.track)
+        let count = 8194
+        var sequence = try XCTUnwrap(PlaybackSequence(Array(repeating: entry, count: count), startingAt: 0))
+        sequence.setShuffle(true, randomIndex: { $0.lowerBound })
+        var positions = Set([sequence.position])
+        while sequence.move(.next, wrapping: false) { positions.insert(sequence.position) }
+        XCTAssertEqual(positions, Set(0..<count))
+        sequence.setShuffle(false, randomIndex: { $0.lowerBound })
+        while sequence.move(.previous, wrapping: false) {}
+        XCTAssertEqual(sequence.position, 0)
+        for index in 1..<count {
+            XCTAssertTrue(sequence.move(.next, wrapping: false))
+            XCTAssertEqual(sequence.position, index)
+        }
         for disc in ["base", "mmc5", "sunsoft"] {
             let soundtrack = try XCTUnwrap(package.soundtracks["disc-" + disc]?.manifest)
             let order = soundtrack.listeningOrder(metadata: package.collection.metadata)
@@ -402,7 +406,7 @@ final class PackageTests: XCTestCase {
         XCTAssertNil(revised.gameDestination("unknown-game"))
     }
 
-    func testSingleSoundtrackRetainsNativeTracksAndAuthoredQueue() throws {
+    func testSoundtrackSectionsRetainNativeIdentitiesAndAuthoredPositions() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = CollectionStore(applicationSupport: root)
@@ -429,15 +433,29 @@ final class PackageTests: XCTestCase {
         }
         XCTAssertEqual(soundtrack.music.map(\.index), [2, 1, 2])
         XCTAssertEqual(soundtrack.manifest.tracks.map(\.index), [1, 2, 3, 4])
-        let authored = try ListeningQueue.Authored(soundtrack.music.map { track in
-            let identity = TrackIdentity.package(collection: package.collection.id, track: track.id)
-            let selected = try XCTUnwrap(catalog.resolveTrack(identity, collections: store))
-            XCTAssertEqual(TrackIdentity(recording: selected.recording, track: selected.track), identity)
-            return QueuedTrack(recording: selected.recording, track: selected.track)
-        })
-        var queue = ListeningQueue()
-        queue.replace(with: try XCTUnwrap(authored))
-        XCTAssertEqual(queue.upcoming.map(\.track), [0, 1])
+        for section in SoundtrackSection.allCases {
+            let scope = SoundtrackSectionID(collection: package.collection.id, soundtrack: soundtrack.manifest.id,
+                                            section: section)
+            let tracks = soundtrack.tracks(in: section)
+            for start in [0, tracks.count / 2, tracks.count - 1] {
+                let selected = SoundtrackPosition(section: scope, index: start)
+                var sequence = try XCTUnwrap(catalog.playbackSequence(at: selected, collections: store))
+                for index in start..<tracks.count {
+                    let identity = TrackIdentity.package(collection: scope.collection, track: tracks[index].id)
+                    XCTAssertEqual(sequence.current.identity, identity)
+                    XCTAssertEqual(sequence.current.track, tracks[index].playerIndex)
+                    XCTAssertEqual(sequence.position, index)
+                    XCTAssertEqual(sequence.move(.next, wrapping: false), index < tracks.count - 1)
+                }
+                XCTAssertTrue(sequence.move(.next, wrapping: true))
+                XCTAssertEqual(sequence.position, 0)
+                sequence.setShuffle(true, randomIndex: { $0.lowerBound })
+                var played = [sequence.position]
+                while sequence.move(.next, wrapping: false) { played.append(sequence.position) }
+                XCTAssertEqual(Set(played), Set(tracks.indices))
+                XCTAssertEqual(played.count, tracks.count)
+            }
+        }
         let effect = try XCTUnwrap(soundtrack.manifest.tracks.last)
         let selected = try XCTUnwrap(catalog.resolveTrack(
             .package(collection: package.collection.id, track: effect.id), collections: store))
@@ -445,6 +463,71 @@ final class PackageTests: XCTestCase {
         defer { player.playback.shutdown() }
         try player.prepare(selected.recording, track: selected.track)
         XCTAssertEqual(player.playback.state.track, 3)
+    }
+
+    @MainActor
+    func testExplicitTrackSelectionChangesTheActiveSoundtrackSection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        try store.install(pack("nes-v2"))
+        try store.install(pack("pitch-r1"))
+        let suite = "CirrusRetroSection.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = PlayerModel(applicationSupport: root, defaults: defaults)
+        defer { model.stop() }
+
+        func waitFor(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition() && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertTrue(condition(), model.player.message ?? "Expected playback state")
+        }
+
+        try await waitFor { !model.busy }
+        let music = SoundtrackSectionID(collection: "multi-nsf", soundtrack: "disc-base", section: .music)
+        let everything = SoundtrackSectionID(collection: "multi-nsf", soundtrack: "disc-base", section: .everything)
+        let lastMusic = SoundtrackPosition(section: music, index: 2)
+        let firstMusic = SoundtrackPosition(section: music, index: 0)
+        model.chooseTrack(at: lastMusic)
+        try await waitFor { model.player.soundtrackPosition == lastMusic && model.player.playback.transport == .playing }
+        XCTAssertFalse(model.player.canAdvance)
+        XCTAssertTrue(model.player.canGoBack)
+        let musicID = model.player.recording?.id
+        let playbackID = model.player.playback.playbackID
+
+        // Resolving a browsed soundtrack or the other section leaves the live sequence alone.
+        let otherSection = try XCTUnwrap(model.catalog.packages["multi-nsf"]?.soundtracks["disc-mmc5"])
+        XCTAssertFalse(otherSection.tracks(in: .everything).isEmpty)
+        XCTAssertFalse(model.catalog.packages["pitch-pair"]?.games(matching: "").isEmpty ?? true)
+        let native = SoundtrackPosition(section: everything, index: 1)
+        XCTAssertNotNil(model.catalog.playbackSequence(at: native, collections: store))
+        XCTAssertEqual(model.player.playback.playbackID, playbackID)
+        XCTAssertEqual(model.player.soundtrackPosition, lastMusic)
+
+        model.previous() // Skips the middle zero-duration authored position.
+        try await waitFor { model.player.soundtrackPosition == firstMusic }
+        XCTAssertEqual(model.player.recording?.id, musicID)
+
+        model.chooseTrack(at: native)
+        try await waitFor { model.player.soundtrackPosition == native && model.player.playback.transport == .playing }
+        XCTAssertEqual(model.player.recording?.id, musicID)
+        XCTAssertTrue(model.player.canAdvance)
+        model.next()
+        try await waitFor { model.player.soundtrackPosition == SoundtrackPosition(section: everything, index: 2) }
+
+        let differentSoundtrack = SoundtrackPosition(
+            section: SoundtrackSectionID(collection: "multi-nsf", soundtrack: otherSection.manifest.id, section: .everything),
+            index: 1)
+        model.chooseTrack(at: differentSoundtrack)
+        try await waitFor { model.player.soundtrackPosition == differentSoundtrack }
+
+        let differentCollection = try XCTUnwrap(model.catalog.nativePosition(collection: "pitch-pair", track: "high"))
+        model.chooseTrack(at: differentCollection)
+        try await waitFor { model.player.soundtrackPosition == differentCollection && model.player.playback.transport == .playing }
+        XCTAssertEqual(model.player.recording?.id, "pitch-pair/high")
     }
 
     func testCollectionGameSearchAtNESScale() throws {
@@ -520,7 +603,7 @@ final class PackageTests: XCTestCase {
     }
 
     @MainActor
-    func testUpgradeWithLegacyFavoritesPreservesLibraryAndListeningPreferences() async throws {
+    func testUpgradePreservesLibraryAndListeningPreferencesAfterFeatureRemoval() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = "CirrusRetroUpgrade.\(UUID())"
@@ -548,14 +631,16 @@ final class PackageTests: XCTestCase {
 
         let model = PlayerModel(applicationSupport: root, defaults: defaults)
         let deadline = ContinuousClock.now + .seconds(8)
-        while model.busy && ContinuousClock.now < deadline {
+        while (model.busy || model.player.recording == nil) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(25))
         }
         XCTAssertFalse(model.busy)
         XCTAssertNil(model.libraryMessage)
         XCTAssertTrue(model.player.shuffle)
         XCTAssertEqual(model.player.repeatMode, .one)
-        XCTAssertTrue(model.player.upcoming.isEmpty)
+        XCTAssertNil(model.player.soundtrackPosition)
+        XCTAssertEqual(model.player.playback.transport, .stopped)
+        XCTAssertEqual(model.player.recording?.id, imported.id)
         XCTAssertEqual(model.recordings.map(\.id), [imported.id])
         XCTAssertEqual(try XCTUnwrap(model.recordings.first).readForPlayback(), raw)
 
@@ -601,12 +686,10 @@ final class PackageTests: XCTestCase {
             XCTAssertEqual(info[MPMediaItemPropertyAlbumTitle] as? String, "Test tones")
             XCTAssertNil(info[MPMediaItemPropertyAlbumTrackCount])
 
-            session.enqueue(loose, track: 0)
-            session.enqueue(low, track: 0)
             XCTAssertTrue(try store.install(pack("pitch-r2"), didCommit: session.retireCollection))
             XCTAssertNil(session.recording)
             XCTAssertNil(SystemMedia.info(for: session.snapshot))
-            XCTAssertEqual(session.upcoming.map(\.recording.id), [loose.id])
+            XCTAssertFalse(session.snapshot.canAdvance)
             let updated = try XCTUnwrap(CollectionStore(applicationSupport: root).contents().items.first)
             let revised = updated.manifest.games[0].soundtracks[0].tracks
             XCTAssertEqual(revised.map(\.id), ["high", "low"])
@@ -614,7 +697,7 @@ final class PackageTests: XCTestCase {
             XCTAssertEqual(updated.id + "/" + revised[1].id, low.id)
             session.reconcileCollections([updated.id: updated.generation])
             XCTAssertNil(session.recording)
-            XCTAssertEqual(session.upcoming.map { $0.recording.id }, [loose.id])
+            XCTAssertFalse(session.snapshot.canAdvance)
             for name in ["pitch-r1", "pitch-conflict", "pitch-bad-checksum"] {
                 XCTAssertThrowsError(try store.install(pack(name)))
                 XCTAssertEqual(try store.contents().items.first?.generation, updated.generation)
