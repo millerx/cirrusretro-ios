@@ -2,14 +2,12 @@ import SwiftUI
 
 struct ArtworkSettings: View {
     @ObservedObject var model: PlayerModel
-    @State private var cleared = false
 
     var body: some View {
         Form {
             Section {
                 Text("For private, noncommercial identification in the United States only. When a game is visible, Libretro receives the requested image name and your device’s IP address. Music works offline.")
                 Toggle("Show Libretro box art", isOn: Binding(get: { model.remoteArtwork }, set: {
-                    cleared = false
                     model.setRemoteArtwork($0)
                 }))
             } header: {
@@ -20,9 +18,8 @@ struct ArtworkSettings: View {
             Section {
                 Button("Clear artwork cache", role: .destructive) {
                     model.refreshArtwork(clear: true)
-                    cleared = true
                 }
-                if cleared { Text("Cache cleared. Visible games may download artwork again if enabled.") }
+                if let message = model.artworkMessage { Text(message) }
             }
         }
         .navigationTitle("Artwork")

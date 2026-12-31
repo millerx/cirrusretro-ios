@@ -185,9 +185,14 @@ struct ArtworkPolicy: Codable {
         return disconnected
     }
 
+    private static func opaqueTag(_ value: String?) -> Substring? {
+        guard let value, value.range(of: #"\A(W/)?"[!#-~]*"\z"#, options: .regularExpression) != nil else { return nil }
+        return value.dropFirst(value.hasPrefix("W/") ? 2 : 0)
+    }
+
     var conditions: ArtworkHeaders {
         var result = ArtworkHeaders()
-        if let tag = headers["etag"], tag.range(of: #"\A(W/)?"[!#-~]*"\z"#, options: .regularExpression) != nil {
+        if let tag = headers["etag"], Self.opaqueTag(tag) != nil {
             result["If-None-Match"] = tag
         }
         if let modified = headers["last-modified"], Self.date(modified) != nil {
@@ -199,7 +204,10 @@ struct ArtworkPolicy: Codable {
     func matches304(_ fields: ArtworkHeaders) -> Bool {
         let sent = conditions
         guard !sent.isEmpty else { return false }
-        if let tag = fields["etag"] { return tag == sent["If-None-Match"] }
+        if let tag = fields["etag"] {
+            guard let received = Self.opaqueTag(tag) else { return false }
+            return received == Self.opaqueTag(sent["If-None-Match"])
+        }
         if let modified = fields["last-modified"] { return modified == sent["If-Modified-Since"] }
         return true
     }

@@ -66,6 +66,21 @@ private actor Mock: ArtworkTransport {
             check(!PublicPeer.accepts(ip))
         }
         check(PublicPeer.accepts([8,8,8,8]))
+        let subnet = PublicPeer.Subnet(address: [8,8,8,8], mask: [255,255,255,0])
+        check(subnet.contains([8,8,8,9]) && !subnet.contains([8,8,7,8]))
+        var attempts = [Int]()
+        let routes: [[UInt8]] = [[0x26,0x06]+Array(repeating: 0, count: 14), [8,8,8,8]]
+        try PublicPeer.select(routes, local: []) { index, last in
+            attempts.append(index)
+            if !last { throw ArtworkFailure.transient }
+        }
+        check(attempts == [0,1])
+        attempts.removeAll()
+        do {
+            try PublicPeer.select(routes + [[127,0,0,1]], local: []) { index, _ in attempts.append(index) }
+            preconditionFailure("Accepted mixed answers")
+        } catch ArtworkFailure.blocked {}
+        check(attempts.isEmpty)
         var parser = ArtworkHTTP()
         let header = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nTransfer-Encoding: chunked\r\n\r\n"
         let raw = Data((header + String(png.count, radix: 16) + "\r\n").utf8) + png + Data("\r\n0\r\n\r\n".utf8)
@@ -96,6 +111,12 @@ private actor Mock: ArtworkTransport {
         check(!policy("stale-if-error=30").stale(date.addingTimeInterval(31), disconnected: true))
         let ok = ArtworkResponse(status: 200, headers: ["content-type":"image/png","etag":"\"abc\"",
                                   "last-modified":"Sun, 06 Nov 1994 08:49:37 GMT","cache-control":"max-age=2678400"], bytes: png)
+        let strong = ArtworkPolicy(ok.headers, sent: date, now: date)
+        check(strong.matches304(["etag":"W/\"abc\""]))
+        let weak = ArtworkPolicy(["etag":"W/\"abc\""], sent: date, now: date)
+        check(weak.matches304(["etag":"\"abc\""]))
+        check(!weak.matches304(["etag":"\"ABC\""]))
+        check(!weak.matches304(["etag":"abc"]))
         let mock = Mock()
         let service = ArtworkService(root: root, transport: mock, now: { clock.now() }, pause: { clock.add(2) })
         func get() async -> CGImage? { await service.cover(request, version: 1) }
@@ -111,7 +132,7 @@ private actor Mock: ArtworkTransport {
         check(await mock.calls.count == 1)
         check(ArtworkCache(root: root).lookup(request.key) != nil)
         clock.add(1)
-        await mock.send(.success(.init(status:304, headers:["cache-control":"max-age=10"])), .failure(.offline))
+        await mock.send(.success(.init(status:304, headers:["cache-control":"max-age=10","etag":"W/\"abc\""])), .failure(.offline))
         check(await get() != nil)
         let sent = await mock.calls.last!
         check(sent["If-None-Match"] == "\"abc\"" && sent["If-Modified-Since"] != nil)
@@ -151,6 +172,46 @@ private actor Mock: ArtworkTransport {
         check(await cancelled.value == nil)
         await service.configure(4, keys: [], clear: true)
         check(ArtworkCache(root: root).lookup(request.key) == nil)
+        // A cached representation must never survive a withdrawal, even
+        // when the response to a conditional request carries no body.
+        let rules = Mock()
+        let test = ArtworkService(root: root, transport: rules, now: { clock.now() }, pause: { clock.add(2) })
+        await test.configure(1, keys: Set(requests.map(\.key)))
+        func demand(_ i: Int = 0) async -> CGImage? { await test.cover(requests[i], version: 1) }
+        for directive in ["no-store", "no-cache", "must-revalidate", "stale-if-error=60"] {
+            var headers = ok.headers
+            headers["cache-control"] = directive
+            let response = ArtworkResponse(status: 200, headers: headers, bytes: png)
+            await rules.send(.success(response), .failure(.offline))
+            check(await demand() != nil)
+            check(ArtworkCache(root: root).lookup(requests[0].key) == nil ? directive == "no-store" : directive != "no-store")
+            let stale = await demand()
+            check((stale != nil) == directive.hasPrefix("stale"))
+        }
+        await rules.send(.success(.init(status: 304, headers: ["cache-control":"no-store"])))
+        check(await demand() != nil)
+        check(ArtworkCache(root: root).lookup(requests[0].key) == nil)
+        for status in [302, 403, 503] {
+            await rules.send(.success(.init(status: status, headers: ["location":"https://example.invalid", "retry-after":"1000"])))
+            check(await demand() == nil)
+            if status != 302 { check(await demand(1) == nil) }
+            clock.add(1001)
+        }
+        var oversize = ArtworkHTTP()
+        let start = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"
+        check(try oversize.receive(Data(start.utf8) + Data(count: 4 << 20)) == nil)
+        do {
+            _ = try oversize.receive(Data([1]))
+            preconditionFailure("Accepted oversized streamed response")
+        } catch ArtworkFailure.invalid {}
+        let pixels = pair.0!.bytesPerRow * pair.0!.height
+        let memory = ArtworkCache(root: root, memoryLimit: pixels * 2)
+        memory.save("first", image: pair.0!)
+        memory.save("second", image: pair.0!)
+        check(memory.lookup("first") != nil)
+        memory.save("third", image: pair.0!)
+        check(memory.lookup("second") == nil && memory.lookup("first") != nil)
+        check(memory.clear())
         let small = ArtworkCache(root: root, diskLimit: 1, memoryLimit: 1)
         small.save(request.key, image: pair.0!, policy: policy("max-age=10"))
         check(small.lookup(request.key) == nil)

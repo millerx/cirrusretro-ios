@@ -26,6 +26,26 @@ enum PublicPeer {
             && !(a[0] == 0x3f && a[1] == 0xff && a[2] < 16)
     }
 
+    // Validate the entire snapshot before attempting any address. Only
+    // TCP reachability failures may advance to another approved endpoint.
+    static func select(_ answers: [[UInt8]], local: [Subnet],
+                       connect: (Int, Bool) throws -> Void) throws {
+        guard !answers.isEmpty, answers.allSatisfy({ ip in
+            accepts(ip) && !local.contains(where: { $0.contains(ip) })
+        }) else { throw ArtworkFailure.blocked }
+        var order = Array(answers.indices)
+        if let other = order.firstIndex(where: { answers[$0].count != answers[0].count }) {
+            order.swapAt(1, other)
+        }
+        for index in order {
+            do {
+                try connect(index, index == order.last)
+                return
+            } catch ArtworkFailure.transient { continue }
+        }
+        throw ArtworkFailure.transient
+    }
+
     static func address(_ ptr: UnsafePointer<sockaddr>, port: Bool) -> [UInt8]? {
         let raw = UnsafeRawPointer(ptr)
         switch Int32(ptr.pointee.sa_family) {
@@ -43,14 +63,34 @@ enum PublicPeer {
         }
     }
 
-    static func localAddresses() throws -> Set<[UInt8]> {
+    struct Subnet {
+        let address: [UInt8]
+        let mask: [UInt8]
+
+        func contains(_ ip: [UInt8]) -> Bool {
+            ip.count == address.count && ip.indices.allSatisfy { (address[$0] ^ ip[$0]) & mask[$0] == 0 }
+        }
+    }
+
+    // Globally assigned addresses can still be on the same local link.
+    // Darwin shortens IPv4 masks by omitting trailing zero octets.
+    static func localNetworks() throws -> [Subnet] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0, let first else { throw ArtworkFailure.blocked }
         defer { freeifaddrs(first) }
-        var local = Set<[UInt8]>()
+        var local = [Subnet]()
         var item: UnsafeMutablePointer<ifaddrs>? = first
         while let entry = item?.pointee {
-            if let p = entry.ifa_addr, let ip = address(p, port: false) { local.insert(ip) }
+            if let p = entry.ifa_addr, let ip = address(p, port: false) {
+                var mask = [UInt8](repeating: 255, count: ip.count)
+                if let netmask = entry.ifa_netmask {
+                    let offset = ip.count == 4 ? 4 : 8
+                    let bytes = UnsafeRawBufferPointer(start: netmask, count: Int(netmask.pointee.sa_len))
+                    guard bytes.count > offset else { throw ArtworkFailure.blocked }
+                    for i in ip.indices { mask[i] = offset + i < bytes.count ? bytes[offset+i] : 0 }
+                }
+                local.append(Subnet(address: ip, mask: mask))
+            }
             item = entry.ifa_next
         }
         return local
@@ -112,9 +152,9 @@ private final class DirectTransfer: @unchecked Sendable {
 
     private var active: Bool { lock.withLock { !done && DispatchTime.now() < deadline } }
 
-    private func wait(_ events: Int32) -> Bool {
+    private func wait(_ events: Int32, until: DispatchTime = .distantFuture) -> Bool {
         var descriptor = pollfd(fd: fd, events: Int16(events), revents: 0)
-        while active {
+        while active && DispatchTime.now() < until {
             let n = poll(&descriptor, 1, 50)
             if n > 0 { return active && descriptor.revents & Int16(events) != 0 }
             if n < 0 && errno != EINTR { break }
@@ -148,25 +188,41 @@ private final class DirectTransfer: @unchecked Sendable {
             throw status == EAI_AGAIN ? ArtworkFailure.transient : ArtworkFailure.blocked
         }
         defer { freeaddrinfo(first) }
-        let local = try PublicPeer.localAddresses()
+        let local = try PublicPeer.localNetworks()
         var item: UnsafeMutablePointer<addrinfo>? = first
-        var answers = [[UInt8]]()
+        var answers = [[UInt8]](), targets = [addrinfo]()
         while let record = item?.pointee {
             guard answers.count < 64, let address = record.ai_addr, record.ai_addrlen == address.pointee.sa_len,
-                  let ip = PublicPeer.address(address, port: true),
-                  PublicPeer.accepts(ip), !local.contains(ip) else { throw ArtworkFailure.blocked }
+                  let ip = PublicPeer.address(address, port: true) else { throw ArtworkFailure.blocked }
+            targets.append(record)
             answers.append(ip)
             item = record.ai_next
         }
-        let target = first.pointee
+        try PublicPeer.select(answers, local: local) { index, last in
+            guard active else { throw CancellationError() }
+            let current = try PublicPeer.localNetworks()
+            guard answers.allSatisfy({ ip in !current.contains(where: { $0.contains(ip) }) }) else {
+                throw ArtworkFailure.blocked
+            }
+            do {
+                try connectTCP(targets[index], expected: answers[index],
+                               until: last ? deadline : min(deadline, .now() + .seconds(2)))
+            } catch {
+                if fd >= 0 { Darwin.close(fd); fd = -1 }
+                throw error
+            }
+        }
+    }
+
+    private func connectTCP(_ target: addrinfo, expected: [UInt8], until: DispatchTime) throws {
         guard active else { throw CancellationError() }
         fd = socket(target.ai_family, SOCK_STREAM, IPPROTO_TCP)
         var yes: Int32 = 1
         guard fd >= 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
               setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, 4) == 0, active else { throw ArtworkFailure.blocked }
         if Darwin.connect(fd, target.ai_addr, target.ai_addrlen) != 0 {
-            if errno == ENETDOWN || errno == ENETUNREACH { throw ArtworkFailure.offline }
-            guard errno == EINPROGRESS, wait(POLLOUT) else { throw ArtworkFailure.transient }
+            if errno == EACCES || errno == EPERM { throw ArtworkFailure.blocked }
+            guard errno == EINPROGRESS, wait(POLLOUT, until: until) else { throw ArtworkFailure.transient }
             var error: Int32 = 0, length: socklen_t = 4
             guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0, error == 0 else { throw ArtworkFailure.transient }
         }
@@ -178,8 +234,8 @@ private final class DirectTransfer: @unchecked Sendable {
                 return PublicPeer.address(p, port: true)
             }
         }
-        guard let ip, ip == answers.first, PublicPeer.accepts(ip),
-              try !PublicPeer.localAddresses().contains(ip) else { throw ArtworkFailure.blocked }
+        guard let ip, ip == expected, PublicPeer.accepts(ip),
+              try !PublicPeer.localNetworks().contains(where: { $0.contains(ip) }) else { throw ArtworkFailure.blocked }
     }
 
     private func io(_ length: UnsafeMutablePointer<Int>, read: Bool, operation: (Int, Int) -> Int) -> OSStatus {

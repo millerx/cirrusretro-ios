@@ -29,17 +29,19 @@ actor ArtworkService {
         self.pause = pause
     }
 
-    func configure(_ version: UInt64, packages: [String: CollectionCatalog], enabled: Bool, clear: Bool) {
+    @discardableResult
+    func configure(_ version: UInt64, packages: [String: CollectionCatalog], enabled: Bool, clear: Bool) -> Bool {
         var keys = Set<String>()
         for package in packages.values {
             keys.insert(package.collection.generation.uuidString)
             if enabled { keys.formUnion(package.covers.values.map(\.key)) }
         }
-        configure(version, keys: keys, clear: clear)
+        return configure(version, keys: keys, clear: clear)
     }
 
-    func configure(_ version: UInt64, keys: Set<String>, clear: Bool = false) {
-        guard version > generation else { return }
+    @discardableResult
+    func configure(_ version: UInt64, keys: Set<String>, clear: Bool = false) -> Bool {
+        guard version > generation else { return false }
         generation = version
         allowed = keys
         for flight in flights.values {
@@ -48,9 +50,10 @@ actor ArtworkService {
         }
         flights.removeAll()
         queue.removeAll()
-        if clear { cache.clear() }
-        else { cache.retain(keys) }
         suppressed = suppressed.filter { keys.contains($0.key) && $0.value > now() }
+        if clear { return cache.clear() }
+        cache.retain(keys)
+        return true
     }
 
     func console(_ url: URL, image: PackManifest.ConsoleImage, generation: UUID) -> CGImage? {
@@ -134,8 +137,9 @@ actor ArtworkService {
                     cache.save(key, image: result, policy: policy)
                     return result
                 case 304:
-                    guard let old, old.policy?.matches304(headers) == true, response.bytes.isEmpty,
-                          !policy.noTransform else { cache.remove(key); return nil }
+                    if !policy.storable { cache.remove(key) }
+                    guard !policy.noTransform, let old, old.policy?.matches304(headers) == true,
+                          response.bytes.isEmpty else { throw ArtworkFailure.invalid }
                     cache.save(key, image: old.image, policy: policy)
                     return old.image
                 case 401, 403, 407, 451:

@@ -292,6 +292,7 @@ final class PlayerModel: ObservableObject {
     private let defaults: UserDefaults
     @Published private(set) var remoteArtwork: Bool
     @Published private(set) var artworkVersion: UInt64?
+    @Published private(set) var artworkMessage: String?
     private var artworkRevision: UInt64 = 0
     private var artworkUpdate: Task<Void, Never>?
 
@@ -304,6 +305,7 @@ final class PlayerModel: ObservableObject {
     func consoleURL(_ item: InstalledCollection) -> URL { library.collections.consoleURL(for: item) }
 
     func refreshArtwork(clear: Bool = false) {
+        artworkMessage = clear ? "Clearing artwork cache…" : nil
         artworkVersion = nil
         artworkRevision += 1
         let version = artworkRevision
@@ -311,9 +313,12 @@ final class PlayerModel: ObservableObject {
         let enabled = remoteArtwork
         artworkUpdate = Task { [weak self, artwork] in
             await previous?.value
-            await artwork.configure(version, packages: packages, enabled: enabled, clear: clear)
+            let success = await artwork.configure(version, packages: packages, enabled: enabled, clear: clear)
             guard let self, self.artworkRevision == version else { return }
-            self.artworkVersion = enabled ? version : nil
+            if clear {
+                self.artworkMessage = success ? "Artwork cache cleared." : "Unable to clear the artwork cache. Please try again."
+            }
+            self.artworkVersion = enabled && success ? version : nil
             self.artworkUpdate = nil
         }
     }

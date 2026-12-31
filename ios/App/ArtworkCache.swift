@@ -138,11 +138,15 @@ final class ArtworkCache {
         for key in Set(disk.keys).union(memory.keys).subtracting(allowed) { remove(key) }
     }
 
-    func clear() {
+    func clear() -> Bool {
         memory.removeAll()
         usage.removeAll()
         disk.removeAll()
-        try? files.removeItem(at: root)
         loaded = false
+        do {
+            try files.removeItem(at: root)
+            return true
+        } catch CocoaError.fileNoSuchFile { return true }
+        catch { return false }
     }
 }
