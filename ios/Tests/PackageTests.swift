@@ -766,6 +766,56 @@ extension PackageTests {
         XCTAssertThrowsError(try store.install(pack("nes-v2")))
     }
 
+    func testTrackPagesSelectOnlyTheirOwnGamesCover() async throws {
+        // Same title, distinct IDs and covers. One game opens directly and
+        // the other requires a soundtrack selection (also reachable by search).
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var payload = try members("libretro-v3")
+        let data = try XCTUnwrap(payload["manifest.json"])
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let games = try XCTUnwrap(manifest["games"] as? [[String: Any]])
+        var multi = try XCTUnwrap(games.first)
+        var discs = try XCTUnwrap(multi["soundtracks"] as? [[String: Any]])
+        var single = multi
+        single["id"] = "single"
+        single["cover"] = "Single.png"
+        single["soundtracks"] = [discs.removeFirst()]
+        multi["soundtracks"] = discs
+        manifest["games"] = [single, multi]
+        payload["manifest.json"] = try JSONSerialization.data(withJSONObject: manifest)
+        let store = CollectionStore(applicationSupport: root)
+        XCTAssertTrue(try store.install(archive(payload)))
+        let library = LibraryCatalog(collections: try store.contents().items)
+        let package = try XCTUnwrap(library.packages["multi-nsf"])
+        let mock = StudyTransport(try XCTUnwrap(payload["artwork/console.png"]))
+        let service = ArtworkService(root: root.appendingPathComponent("cache"), transport: mock)
+        await service.configure(1, packages: library.packages, enabled: true, clear: false)
+
+        XCTAssertEqual(package.games(matching: "Imaginary").count, 2)
+        guard case .tracks(let direct) = package.gameDestination("single"),
+              case .soundtracks(let picker) = package.gameDestination("game-study") else {
+            return XCTFail("Expected both track-page routes")
+        }
+        let before = await mock.paths
+        XCTAssertTrue(before.isEmpty)
+        let first = try XCTUnwrap(package.covers[direct.gameID])
+        XCTAssertTrue(first.path.hasSuffix("/Single.png"))
+        let loaded = await service.cover(first, version: 1)
+        XCTAssertNotNil(loaded)
+        let other = try XCTUnwrap(package.covers[picker.id])
+        XCTAssertNotEqual(other, first)
+        for disc in picker.soundtracks {
+            let selected = try XCTUnwrap(package.soundtracks[disc.id])
+            let request = try XCTUnwrap(package.covers[selected.gameID])
+            XCTAssertEqual(request, other)
+            let image = await service.cover(request, version: 1)
+            XCTAssertNotNil(image)
+        }
+        let paths = await mock.paths
+        XCTAssertEqual(paths, [first.path, other.path])
+    }
+
     func testArtworkClosedGrammarAndMockOnly() async throws {
         var payload = try members("libretro-v3")
         let manifest = try PackManifest.decode(XCTUnwrap(payload["manifest.json"]))

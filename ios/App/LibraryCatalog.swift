@@ -16,7 +16,7 @@ struct CollectionCatalog {
 
     struct Soundtrack {
         let manifest: PackManifest.Soundtrack
-        let gameTitle: String
+        let gameID, gameTitle: String
         let music: [PackManifest.Track]
 
         func tracks(in section: SoundtrackSection) -> [PackManifest.Track] {
@@ -48,7 +48,7 @@ struct CollectionCatalog {
             games[game.id] = game
             for manifest in game.soundtracks {
                 let music = collection.manifest.usesNativeCatalog ? manifest.listeningOrder(metadata: collection.metadata) : []
-                let soundtrack = Soundtrack(manifest: manifest, gameTitle: game.title, music: music)
+                let soundtrack = Soundtrack(manifest: manifest, gameID: game.id, gameTitle: game.title, music: music)
                 soundtracks[manifest.id] = soundtrack
                 for track in manifest.tracks {
                     tracks[track.id] = Track(manifest: track, soundtrack: soundtrack)

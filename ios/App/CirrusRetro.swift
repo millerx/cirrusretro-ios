@@ -145,7 +145,7 @@ private struct LibraryDestination: View {
             if let package = model.catalog.packages[id] {
                 switch package.gameDestination(gameID) {
                 case .tracks(let soundtrack):
-                    SoundtrackView(model: model, collection: package.collection, soundtrack: soundtrack, showPlayback: showPlayback)
+                    SoundtrackView(model: model, package: package, soundtrack: soundtrack, showPlayback: showPlayback)
                 case .soundtracks(let game):
                     List(game.soundtracks) { soundtrack in
                         NavigationLink(value: LibraryRoute.soundtrack(collection: id, id: soundtrack.id)) {
@@ -161,7 +161,7 @@ private struct LibraryDestination: View {
             }
         case .soundtrack(let id, let soundtrackID):
             if let package = model.catalog.packages[id], let soundtrack = package.soundtracks[soundtrackID] {
-                SoundtrackView(model: model, collection: package.collection, soundtrack: soundtrack, showPlayback: showPlayback)
+                SoundtrackView(model: model, package: package, soundtrack: soundtrack, showPlayback: showPlayback)
             } else {
                 ContentUnavailableView("Soundtrack unavailable", systemImage: "music.note.list")
             }
@@ -200,18 +200,40 @@ private struct LibraryDestination: View {
 
 private struct SoundtrackView: View {
     @ObservedObject var model: PlayerModel
-    let collection: InstalledCollection
+    let package: CollectionCatalog
     let soundtrack: CollectionCatalog.Soundtrack
     let showPlayback: () -> Void
     @State private var section = SoundtrackSection.music
+    @Environment(\.scenePhase) private var phase
+    @State private var cover: (demand: CoverDemand, image: CGImage)?
+
+    private struct CoverDemand: Equatable {
+        let request: CoverRequest
+        let version: UInt64
+    }
+
+    private var coverDemand: CoverDemand? {
+        guard phase == .active, !model.busy, model.remoteArtwork, let version = model.artworkVersion,
+              let request = package.covers[soundtrack.gameID] else { return nil }
+        return CoverDemand(request: request, version: version)
+    }
 
     var body: some View {
+        let collection = package.collection
+        let demand = coverDemand
         let hasMusicSection = collection.manifest.usesNativeCatalog
         let shownSection = hasMusicSection ? section : .everything
         let scope = SoundtrackSectionID(collection: collection.id, soundtrack: soundtrack.manifest.id,
                                         section: shownSection)
         let tracks = soundtrack.tracks(in: shownSection)
         List {
+            if model.remoteArtwork, collection.manifest.box_art != nil {
+                NavigationLink {
+                    ArtworkCredits(manifest: collection.manifest)
+                } label: {
+                    SoundtrackCover(name: soundtrack.gameTitle, image: cover?.demand == demand ? cover?.image : nil)
+                }
+            }
             if hasMusicSection {
                 Picker("Soundtrack section", selection: $section) {
                     ForEach(SoundtrackSection.allCases, id: \.self) { section in
@@ -237,6 +259,16 @@ private struct SoundtrackView: View {
             }
         }
         .navigationTitle(soundtrack.manifest.title)
+        // Only an opened track page owns a request. Scrolling and changing
+        // sections must not trigger new cache reads or network requests.
+        .task(id: demand) {
+            cover = nil
+            guard let demand,
+                  let image = await model.artwork.cover(demand.request, version: demand.version),
+                  !Task.isCancelled else { return }
+            cover = (demand, image)
+        }
+        .onDisappear { cover = nil }
     }
 }
 
@@ -295,11 +327,7 @@ private struct CollectionView: View {
             Section("Games") {
                 ForEach(games) { game in
                     NavigationLink(value: LibraryRoute.game(collection: collection.id, id: game.id)) {
-                        HStack {
-                            GameThumbnail(model: model, request: package.covers[game.id], name: game.title)
-                                .id(collection.generation.uuidString + game.id)
-                            LibraryTitle(title: game.title, subtitle: game.release_region)
-                        }
+                        LibraryTitle(title: game.title, subtitle: game.release_region)
                     }
                 }
             }

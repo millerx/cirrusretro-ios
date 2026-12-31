@@ -6,7 +6,7 @@ struct ArtworkSettings: View {
     var body: some View {
         Form {
             Section {
-                Text("For private, noncommercial identification in the United States only. When a game is visible, Libretro receives the requested image name and your device’s IP address. Music works offline.")
+                Text("For private, noncommercial identification in the United States only. Box art loads only when you open a game’s tracks. Each request tells Libretro the image name and your device’s IP address. Music works offline.")
                 Toggle("Show Libretro box art", isOn: Binding(get: { model.remoteArtwork }, set: {
                     model.setRemoteArtwork($0)
                 }))
@@ -60,33 +60,19 @@ struct ConsoleThumbnail: View {
     }
 }
 
-struct GameThumbnail: View {
-    @ObservedObject var model: PlayerModel
-    let request: CoverRequest?
+struct SoundtrackCover: View {
     let name: String
-    @Environment(\.scenePhase) private var phase
-    @State private var visible = false
-    @State private var image: CGImage?
-    @State private var displayed: UInt64?
+    let image: CGImage?
 
     var body: some View {
-        let demand = visible && phase == .active && !model.busy && request != nil ? model.artworkVersion : nil
-        Thumbnail(image: displayed == demand && demand != nil ? image : nil,
-                  label: "Box art for \(name) from Libretro Thumbnails", symbol: "gamecontroller")
-            .frame(width: 48, height: 60)
-            .onScrollVisibilityChange(threshold: 0.25) { visible = $0 }
-            .onDisappear { image = nil; displayed = nil }
-            .task(id: demand) {
-                image = nil
-                displayed = nil
-                guard let request, let demand else { return }
-                // Don't send requests for games merely passing through a scroll.
-                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-                let result = await model.artwork.cover(request, version: demand)
-                guard !Task.isCancelled else { return }
-                image = result
-                displayed = demand
+        HStack(spacing: 16) {
+            Thumbnail(image: image, label: "Box art for \(name) from Libretro Thumbnails", symbol: "gamecontroller")
+                .frame(width: 104, height: 132)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: name).font(.headline)
+                Text("Artwork credits").font(.subheadline).foregroundStyle(.secondary)
             }
+        }
     }
 }
 
