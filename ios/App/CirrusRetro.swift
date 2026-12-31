@@ -41,6 +41,11 @@ struct PlayerView: View {
                 .navigationTitle("Library")
                 .searchable(text: $query, prompt: "Search music")
                 .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        NavigationLink {
+                            ArtworkSettings(model: model)
+                        } label: { Label("Artwork settings", systemImage: "photo") }
+                    }
                     ToolbarItem(placement: .primaryAction) {
                         Button { choosing = true } label: { Label("Import from Files", systemImage: "plus") }
                             .disabled(model.busy)
@@ -72,8 +77,11 @@ struct PlayerView: View {
             Section("Collections") {
                 ForEach(model.catalog.collections) { collection in
                     NavigationLink(value: LibraryRoute.collection(collection.id)) {
-                        LibraryTitle(title: model.catalog.collectionDisplayName(for: collection.id),
-                                     subtitle: "Revision \(collection.manifest.revision)")
+                        HStack {
+                            ConsoleThumbnail(model: model, collection: collection)
+                            LibraryTitle(title: model.catalog.collectionDisplayName(for: collection.id),
+                                         subtitle: "Revision \(collection.manifest.revision)")
+                        }
                     }
                 }
             }
@@ -198,7 +206,7 @@ private struct SoundtrackView: View {
     @State private var section = SoundtrackSection.music
 
     var body: some View {
-        let hasMusicSection = collection.manifest.schema_version == 2
+        let hasMusicSection = collection.manifest.usesNativeCatalog
         let shownSection = hasMusicSection ? section : .everything
         let scope = SoundtrackSectionID(collection: collection.id, soundtrack: soundtrack.manifest.id,
                                         section: shownSection)
@@ -287,7 +295,11 @@ private struct CollectionView: View {
             Section("Games") {
                 ForEach(games) { game in
                     NavigationLink(value: LibraryRoute.game(collection: collection.id, id: game.id)) {
-                        LibraryTitle(title: game.title, subtitle: game.release_region)
+                        HStack {
+                            GameThumbnail(model: model, request: package.covers[game.id], name: game.title)
+                                .id(collection.generation.uuidString + game.id)
+                            LibraryTitle(title: game.title, subtitle: game.release_region)
+                        }
                     }
                 }
             }
@@ -303,6 +315,13 @@ private struct CollectionView: View {
             }
         }
         .navigationTitle(name)
+        .toolbar {
+            if collection.manifest.console_image != nil || collection.manifest.box_art != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    NavigationLink("Artwork credits") { ArtworkCredits(manifest: collection.manifest) }
+                }
+            }
+        }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search games")
         .confirmationDialog("Remove this collection and its offline music?", isPresented: $confirmingRemoval) {
             Button("Remove Collection", role: .destructive) { model.remove(collection) }

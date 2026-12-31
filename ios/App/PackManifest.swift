@@ -20,13 +20,16 @@ struct PackManifest: Codable, Equatable {
     struct Game: Codable, Equatable, Identifiable {
         let id, title, release_region: String
         let soundtracks: [Soundtrack]
-        var original_license, release_type: String?
+        var original_license, release_type, cover: String?
     }
     let schema_version, revision: Int
     let collection_id: String
     let games: [Game]
     var files: [File]
     var console: String?
+    var console_image: ConsoleImage?
+    var box_art: BoxArt?
+    var usesNativeCatalog: Bool { schema_version == 2 || schema_version == 3 }
 
     static func validID(_ value: String) -> Bool {
         let bytes = value.utf8
@@ -57,10 +60,14 @@ struct PackManifest: Codable, Equatable {
 
     func validate(in archive: StoredArchive, checkCancellation: () throws -> Void = {}) throws -> [String: MusicMetadata] {
         try archive.enforceVersion(schema_version)
-        let v2 = schema_version == 2
+        let v2 = usesNativeCatalog
         guard Self.validID(collection_id), (1...2147483647).contains(revision), !games.isEmpty,
-              !files.isEmpty, files.count <= (v2 ? 2048 : 255), archive.names.count == files.count + 1 else {
+              !files.isEmpty, files.count <= (v2 ? 2048 : 255), archive.names.count == files.count + (console_image == nil ? 1 : 2) else {
             throw PlayerFailure("Invalid collection identity, revision or inventory")
+        }
+        if schema_version == 3 {
+            try checkCancellation()
+            try validateArtwork(archive)
         }
         var metadata: [String: MusicMetadata] = [:]
         for file in files {
@@ -127,7 +134,7 @@ struct PackManifest: Codable, Equatable {
 }
 
 // JSONDecoder supplies the typed values but discards duplicate and unknown
-// keys and can coerce numeric spellings. Check the closed v1 grammar first.
+// keys and can coerce numeric spellings. Check the closed versioned grammar first.
 // Recursion follows the fixed schema, never the depth of untrusted JSON.
 private struct ManifestGrammar {
     private static let fields: [String: Set<String>] = [
@@ -135,12 +142,21 @@ private struct ManifestGrammar {
         "games": ["id", "title", "release_region", "soundtracks"],
         "soundtracks": ["id", "title", "tracks"],
         "tracks": ["id", "title", "file", "index"],
-        "files": ["path", "sha256", "source_region", "source", "rights"]
+        "files": ["path", "sha256", "source_region", "source", "rights"],
+        "console_image": ["path", "media_type", "sha256", "credit"],
+        "credit": ["title", "author", "source", "license", "changes"],
+        "box_art": ["base_url", "access", "provider", "rights"],
+        "index": ["as_of", "sha256"]
     ]
     private static let additions: [String: Set<String>] = [
         "root": ["console"], "games": ["original_license", "release_type"],
         "soundtracks": ["attribution"], "tracks": ["composer", "duration_ms", "fade_ms", "sound_effect"]
     ]
+    private static let artwork: [String: Set<String>] = [
+        "root": ["console_image", "box_art"], "games": ["cover"],
+        "credit": ["license_url"], "box_art": ["index"]
+    ]
+    var usesV3 = false
     let bytes: UnsafeBufferPointer<UInt8>
     var pos = 0
     var version = 0
@@ -151,7 +167,7 @@ private struct ManifestGrammar {
     mutating func check() throws {
         try object("root")
         whitespace()
-        guard pos == bytes.count, [1, 2].contains(version) else { throw invalid }
+        guard pos == bytes.count, [1, 2, 3].contains(version), !usesV3 || version == 3 else { throw invalid }
         if version == 1 {
             guard !usesV2, bytes.count <= 1 << 20 else { throw invalid }
         } else {
@@ -199,9 +215,13 @@ private struct ManifestGrammar {
             let key = raw.contains(92) ? try JSONDecoder().decode(String.self, from: Data(bytes[keyRange]))
                 : String(decoding: raw, as: UTF8.self)
             let additional = Self.additions[type]?.contains(key) == true
-            guard (required.contains(key) || additional), seen.insert(key).inserted, take(58) else { throw invalid }
+            let art = Self.artwork[type]?.contains(key) == true
+            if art { usesV3 = true }
+            guard (required.contains(key) || additional || art), seen.insert(key).inserted, take(58) else { throw invalid }
             if additional { usesV2 = true }
-            if Self.fields[key] != nil {
+            if ["console_image", "credit", "box_art"].contains(key) || (type == "box_art" && key == "index") {
+                try object(key)
+            } else if ["games", "files", "soundtracks", "tracks"].contains(key) {
                 guard take(91) else { throw invalid }
                 repeat {
                     counts[key, default: 0] += 1

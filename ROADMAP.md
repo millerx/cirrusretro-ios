@@ -21,7 +21,8 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | Maintenance · Library usability | 0.5.7 |
 | Maintenance · Console display names | 0.5.8 |
 | Maintenance · Feature simplification (complete) | 0.5.9 |
-| Maintenance · Playback simplification | 0.5.10 |
+| Maintenance · Playback simplification (complete) | 0.5.10 |
+| Artwork support | 0.5.11 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
@@ -98,5 +99,6 @@ See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow
 | Maintenance · Library usability (complete) | 0.5.7 | Search games within a collection and open tracks directly for single-soundtrack games. The owner confirmed playback and navigation on iPhone. [PR #20](https://github.com/millerx/cirrusretro-ios/pull/20) merged. |
 | Maintenance · Console display names (complete) | 0.5.8 | Display console names from Cirruspack v2 metadata throughout the library and search. Keep identifier labels for v1 and append collection IDs when installed collections share a console. Update in place and verify the NES library, favorites, preferences and playback on the owner's iPhone. |
 | Maintenance · Feature simplification (complete) | 0.5.9 | Favorites retired from Library and Playback. The owner accepted the in-place upgrade on iPhone and [PR #22](https://github.com/millerx/cirrusretro-ios/pull/22) merged. |
-| Maintenance · Playback simplification | 0.5.10 | Retire custom queues and Up Next. Selecting a track starts a sequence scoped to its soundtrack’s Music or Everything section. Verify in-app and system transport, listening preferences, and an in-place upgrade on the owner’s iPhone. |
+| Maintenance · Playback simplification (complete) | 0.5.10 | Retire custom queues and Up Next. Selecting a track starts a sequence scoped to its soundtrack’s Music or Everything section. Verify in-app and system transport, listening preferences, and an in-place upgrade on the owner’s iPhone. |
+| Artwork support | 0.5.11 | [Cirruspack v3](docs/artwork.md), embedded console photos, optional private Libretro identification thumbnails and offline credits. Verify in-place upgrades, offline playback and privacy controls on iPhone. |
 | M6 · UI polish (proposed) | 0.6.0 | Refine the verified library and playback experience. |

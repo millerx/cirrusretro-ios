@@ -69,7 +69,7 @@ struct PlaybackSequence {
     }
 
     let section: SoundtrackSectionID?
-    let sourceGeneration: UUID?
+    private(set) var sourceGeneration: UUID?
     // Keep authored indices stable when a collection revision removes entries.
     private var entries: [PlaybackTrack?]
     private var order: [Int]
@@ -127,6 +127,14 @@ struct PlaybackSequence {
         } else {
             order = authored
             cursor = order.firstIndex(of: selected)!
+        }
+    }
+
+    // Only carry a row highlight into a new generation when every original
+    // occurrence, including repetitions, still has the same position.
+    mutating func confirmOrder(_ tracks: [PackManifest.Track]) {
+        if tracks.count == entries.count && zip(tracks, entries).allSatisfy({ $0.id == $1?.recording.packageTrackID }) {
+            sourceGeneration = current.recording.generation
         }
     }
 

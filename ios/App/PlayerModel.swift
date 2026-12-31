@@ -189,6 +189,9 @@ final class LibraryPlayer {
             clearSequence()
             return
         }
+        if let section = rebound.section, let disc = package.soundtracks[section.soundtrack] {
+            rebound.confirmOrder(disc.tracks(in: section.section))
+        }
         let next = rebound.current
         // Keep the live graph when both the subsong and resolved plan match.
         if old.recording.packageHash == next.recording.packageHash, old.track == next.track,
@@ -285,6 +288,36 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var importing = false
     @Published var libraryMessage: String?
 
+    let artwork = ArtworkService()
+    private let defaults: UserDefaults
+    @Published private(set) var remoteArtwork: Bool
+    @Published private(set) var artworkVersion: UInt64?
+    private var artworkRevision: UInt64 = 0
+    private var artworkUpdate: Task<Void, Never>?
+
+    func setRemoteArtwork(_ enabled: Bool) {
+        defaults.set(enabled, forKey: "artwork.privateUS.v1")
+        remoteArtwork = enabled
+        refreshArtwork(clear: !enabled)
+    }
+
+    func consoleURL(_ item: InstalledCollection) -> URL { library.collections.consoleURL(for: item) }
+
+    func refreshArtwork(clear: Bool = false) {
+        artworkVersion = nil
+        artworkRevision += 1
+        let version = artworkRevision
+        let previous = artworkUpdate, packages = catalog.packages
+        let enabled = remoteArtwork
+        artworkUpdate = Task { [weak self, artwork] in
+            await previous?.value
+            await artwork.configure(version, packages: packages, enabled: enabled, clear: clear)
+            guard let self, self.artworkRevision == version else { return }
+            self.artworkVersion = enabled ? version : nil
+            self.artworkUpdate = nil
+        }
+    }
+
     private let session: LibraryPlayer
     let media: SystemMedia
     private let library: MusicLibrary
@@ -294,6 +327,8 @@ final class PlayerModel: ObservableObject {
     init(applicationSupport: URL = FileManager.default.urls(for: .applicationSupportDirectory,
                                                              in: .userDomainMask)[0],
          defaults: UserDefaults = .standard, media: SystemMedia = SystemMedia()) {
+        self.defaults = defaults
+        remoteArtwork = defaults.bool(forKey: "artwork.privateUS.v1")
         let preferences = ListeningPreferences(defaults: defaults)
         session = LibraryPlayer(preferences: preferences)
         library = MusicLibrary(applicationSupport: applicationSupport)
@@ -394,6 +429,7 @@ final class PlayerModel: ObservableObject {
                 self.importProgress = nil
                 self.importing = false
                 self.busy = false
+                self.refreshArtwork()
             }
         }
     }
@@ -417,7 +453,7 @@ final class PlayerModel: ObservableObject {
                         if try library.collections.install(from: url, checkCancellation: {
                             if progress.isCancelled { throw PlayerFailure("Import cancelled") }
                         }, didPublish: { installed in
-                            if installed.manifest.schema_version == 2 {
+                            if installed.manifest.usesNativeCatalog {
                                 let catalog = CollectionCatalog(installed)
                                 session.playback.queue.sync {
                                     session.perform { try $0.migrate(catalog, store: library.collections) }

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Offline macOS verification using the native build from scripts/check-package-import.
+set -eu
+cd "$(dirname "$0")/.."
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+printf '#include "cirrus_music.h"\n#include <zlib.h>\n' > "$probe/bridge.h"
+swiftc -O -I include -import-objc-header "$probe/bridge.h" \
+    ios/App/{MusicLibrary,PackManifest,PackV2,PackV3,StoredArchive,CollectionStore,LibraryCatalog,PlaybackSequence}.swift \
+    ios/App/Artwork{Image,Cache,HTTP,Transport,Service}.swift \
+    tests/package-import/ArtworkChecks.swift build/libcirrus_nsf.a \
+    build/_deps/game_music_emu-build/gme/libgme.a -lc++ -lz -o "$probe/check"
+"$probe/check"
+for photo in "$@"; do
+    /usr/bin/time -l "$probe/check" "$photo"
+done

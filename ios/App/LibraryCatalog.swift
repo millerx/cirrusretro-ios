@@ -30,6 +30,7 @@ struct CollectionCatalog {
     }
 
     let collection: InstalledCollection
+    let covers: [String: CoverRequest]
     let games: [String: PackManifest.Game]
     let soundtracks: [String: Soundtrack]
     let tracks: [String: Track]
@@ -46,7 +47,7 @@ struct CollectionCatalog {
         for game in collection.manifest.games {
             games[game.id] = game
             for manifest in game.soundtracks {
-                let music = collection.manifest.schema_version == 2 ? manifest.listeningOrder(metadata: collection.metadata) : []
+                let music = collection.manifest.usesNativeCatalog ? manifest.listeningOrder(metadata: collection.metadata) : []
                 let soundtrack = Soundtrack(manifest: manifest, gameTitle: game.title, music: music)
                 soundtracks[manifest.id] = soundtrack
                 for track in manifest.tracks {
@@ -54,6 +55,7 @@ struct CollectionCatalog {
                 }
             }
         }
+        covers = games.compactMapValues { collection.manifest.request(for: $0) }
         self.games = games
         self.soundtracks = soundtracks
         self.tracks = tracks
