@@ -7,6 +7,31 @@ struct InstalledCollection: Codable, Identifiable {
     let metadata: [String: MusicMetadata]
     var id: String { manifest.collection_id }
 
+    // Never deserialize authorization from a legacy pointer. The exact
+    // validated manifest binds game IDs, filenames and every payload hash.
+    private enum CodingKeys: String, CodingKey { case manifest, generation, retired, metadata }
+    fileprivate(set) var verifiedOwnerMapping = false
+
+    init(manifest: PackManifest, generation: UUID, retired: Set<String>, metadata: [String: MusicMetadata]) {
+        self.manifest = manifest
+        self.generation = generation
+        self.retired = retired
+        self.metadata = metadata
+    }
+
+    fileprivate init(manifest: PackManifest, generation: UUID, retired: Set<String>,
+                     metadata: [String: MusicMetadata], json: Data) {
+        self.init(manifest: manifest, generation: generation, retired: retired, metadata: metadata)
+        verifiedOwnerMapping = manifest.box_art?.access == "track-open" && Self.verifiedMapping(json)
+    }
+
+    private static func verifiedMapping(_ json: Data) -> Bool {
+        // Domain-separated commitment after independent offline comparison
+        // with the owner's assignments. No mapping or source digest shipped.
+        let binding = "Cirrus owner track-open v1\n" + Recording.contentID(json)
+        return Recording.contentID(Data(binding.utf8)) == "f1e5c1adb700532a96114df13913a230a8e133abc362e7ef964ebe8a71688b7f"
+    }
+
     func recordingID(for track: PackManifest.Track) -> Recording.ID {
         id + "/" + track.id
     }
@@ -46,7 +71,8 @@ struct CollectionStore {
         if let ref = try? JSONDecoder().decode(Pointer.self, from: data) {
             guard ref.layout == 2 else { throw PlayerFailure("Unknown collection storage layout") }
             let media = dir.appendingPathComponent(ref.generation.uuidString)
-            let manifest = try PackManifest.decode(Data(contentsOf: media.appendingPathComponent("manifest.json")))
+            let json = try Data(contentsOf: media.appendingPathComponent("manifest.json"))
+            let manifest = try PackManifest.decode(json)
             var metadata: [String: MusicMetadata] = [:]
             for file in manifest.files {
                 guard file.sha256.utf8.count == 64, file.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
@@ -55,7 +81,8 @@ struct CollectionStore {
                 metadata[file.path] = try JSONDecoder().decode(MusicMetadata.self, from:
                     Data(contentsOf: media.appendingPathComponent(file.sha256 + ".json")))
             }
-            state = InstalledCollection(manifest: manifest, generation: ref.generation, retired: ref.retired, metadata: metadata)
+            state = InstalledCollection(manifest: manifest, generation: ref.generation, retired: ref.retired,
+                                        metadata: metadata, json: json)
         } else {
             state = try JSONDecoder().decode(InstalledCollection.self, from: data)
         }
@@ -217,7 +244,8 @@ struct CollectionStore {
         try checkCancellation()
         try pointerData.write(to: pointer(dir), options: .atomic)
         committed = true
-        didPublish(InstalledCollection(manifest: manifest, generation: ref.generation, retired: retired, metadata: metadata))
+        didPublish(InstalledCollection(manifest: manifest, generation: ref.generation, retired: retired,
+                                       metadata: metadata, json: json))
         didCommit(manifest.collection_id)
         clean(dir, keeping: ref.generation)
         return true

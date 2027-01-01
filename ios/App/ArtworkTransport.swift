@@ -97,9 +97,26 @@ enum PublicPeer {
     }
 }
 
+extension CoverRequest {
+    func httpRequest(conditions: ArtworkHeaders) throws -> Data {
+        let policy = provider.policy
+        var lines = ["GET \(path) HTTP/1.1", "Host: \(policy.host)", "Connection: close",
+                     "Accept: \(policy.format.rawValue)", "Accept-Encoding: identity"]
+        for (name,value) in conditions {
+            guard ["If-Modified-Since","If-None-Match"].contains(name),
+                  value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw ArtworkFailure.blocked }
+            lines.append(name + ": " + value)
+        }
+        return Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+    }
+}
+
 struct DirectArtworkTransport: ArtworkTransport {
     // A blocked system resolver cannot hold a caller past its deadline or
     // cause unbounded worker creation. Expired lookups never open a socket.
+    // A cancelled caller can return before its resolver or socket exits.
+    // Serialize the worker itself too, within the global three-worker cap.
+    private static let trackWorker = NSLock()
     private static let workers: OperationQueue = {
         let queue = OperationQueue()
         queue.qualityOfService = .utility
@@ -108,7 +125,7 @@ struct DirectArtworkTransport: ArtworkTransport {
     }()
 
     func fetch(_ request: CoverRequest, conditions: ArtworkHeaders) async throws -> ArtworkResponse {
-        guard !request.synthetic else { throw ArtworkFailure.blocked }
+        guard !request.synthetic, request.provider != .zophar || request.ownerGeneration != nil else { throw ArtworkFailure.blocked }
         let transfer = DirectTransfer()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -117,7 +134,11 @@ struct DirectArtworkTransport: ArtworkTransport {
                     transfer.finish(.failure(ArtworkFailure.transient))
                 }
                 Self.workers.addOperation {
-                    transfer.finish(Result { try transfer.run(request, conditions) })
+                    let run = { try transfer.run(request, conditions) }
+                    transfer.finish(Result {
+                        if request.provider == .zophar { return try Self.trackWorker.withLock(run) }
+                        return try run()
+                    })
                 }
             }
         } onCancel: { transfer.finish(.failure(CancellationError())) }
@@ -162,7 +183,7 @@ private final class DirectTransfer: @unchecked Sendable {
         return false
     }
 
-    private func connectVerified() throws {
+    private func connectVerified(_ provider: CoverProvider) throws {
         guard active else { throw CancellationError() }
         // Resolve only on a usable path. A name lookup failure by itself is
         // not evidence of disconnection and cannot authorize stale reuse.
@@ -183,7 +204,7 @@ private final class DirectTransfer: @unchecked Sendable {
         hints.ai_flags = AI_NUMERICSERV
         var first: UnsafeMutablePointer<addrinfo>?
         // Absolute DNS name suppresses search-domain suffixes.
-        let status = getaddrinfo(CoverRequest.host + ".", "443", &hints, &first)
+        let status = getaddrinfo(provider.policy.host + ".", "443", &hints, &first)
         guard status == 0, let first else {
             throw status == EAI_AGAIN ? ArtworkFailure.transient : ArtworkFailure.blocked
         }
@@ -253,8 +274,9 @@ private final class DirectTransfer: @unchecked Sendable {
 
     func run(_ request: CoverRequest, _ conditions: ArtworkHeaders) throws -> ArtworkResponse {
         defer { if fd >= 0 { Darwin.close(fd) } }
-        try connectVerified()
-        let host = CoverRequest.host
+        let data = try request.httpRequest(conditions: conditions)
+        try connectVerified(request.provider)
+        let host = request.provider.policy.host
         guard let tls = SSLCreateContext(nil, .clientSide, .streamType),
               SSLSetProtocolVersionMin(tls, .tlsProtocol12) == noErr,
               SSLSetPeerDomainName(tls, host, host.utf8.count) == noErr,
@@ -274,19 +296,11 @@ private final class DirectTransfer: @unchecked Sendable {
               SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
               SecTrustEvaluateWithError(trust, nil), SSLHandshake(tls) == noErr, active else { throw ArtworkFailure.blocked }
 
-        var lines = ["GET \(request.path) HTTP/1.1", "Host: \(host)", "Connection: close",
-                     "Accept: image/png", "Accept-Encoding: identity"]
-        for (name,value) in conditions {
-            guard ["If-Modified-Since","If-None-Match"].contains(name),
-                  value.utf8.allSatisfy({ (32...126).contains($0) }) else { throw ArtworkFailure.blocked }
-            lines.append(name + ": " + value)
-        }
-        let data = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
         var count = 0
         let status = data.withUnsafeBytes { SSLWrite(tls, $0.baseAddress, $0.count, &count) }
         guard status == noErr, count == data.count else { throw ArtworkFailure.transient }
         var buffer = [UInt8](repeating: 0, count: 16384)
-        var parser = ArtworkHTTP()
+        var parser = ArtworkHTTP(for: request)
         while active {
             let status = SSLRead(tls, &buffer, 16384, &count)
             guard status == noErr || status == errSSLClosedGraceful else { throw ArtworkFailure.transient }

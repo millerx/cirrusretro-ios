@@ -30,6 +30,13 @@ func measure(_ paths: ArraySlice<String>) throws {
                 logical += values.fileSize ?? 0
             }
         }
+        if path == paths.last, ProcessInfo.processInfo.environment["VERIFY_OWNER_ART"] == "1" {
+            guard let nes = catalog.packages["nes"], nes.collection.verifiedOwnerMapping,
+                  !nes.covers.isEmpty, nes.covers.values.allSatisfy({
+                      $0.provider == .zophar && !$0.synthetic && $0.ownerGeneration == nes.collection.generation
+                  }) else { throw PlayerFailure("Unverified owner artwork") }
+            print("Verified owner assignments", nes.covers.count, "distinct", Set(nes.covers.values.map(\.key)).count)
+        }
         if path == paths.last, let expected = ProcessInfo.processInfo.environment["BUILDER_PLAYLISTS"] {
             let data = try Data(contentsOf: URL(fileURLWithPath: expected))
             guard queues == (try JSONDecoder().decode([String: [String]].self, from: data)) else {

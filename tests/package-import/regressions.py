@@ -172,6 +172,27 @@ for line in Path(__file__).with_name("builder-v3.sha256").read_text().splitlines
     if name.startswith("invalid-"):
         run(v2, fixtures / name, status=1)
 assert run(v1, v2, v3, live, live).count("rows 16 positions 12") == 4
+track_open = fixtures / "track-open-v3.cirruspack"
+assert run(v2, v3, live, track_open, track_open).count("rows 16 positions 12") == 5
+run(track_open, live, status=1)
+with ZipFile(track_open) as f:
+    study = json.loads(f.read("manifest.json"))
+    track_members = {k: f.read(k) for k in f.namelist() if k != "manifest.json"}
+for field, values in {
+    "cover": ["study.jpg", "nes_.jpg", "nes_-a.jpg", "nes_a.jpg\n", "nes_a.jpeg", "nes_a.JPG",
+              "nes_%41.jpg", "nes_a/b.jpg", "nes_a..jpg", "nes_a.jpg?x", "nes_" + "a"*117 + ".jpg"],
+    "provider": ["Zophar", "Zophar’s Domain", "Libretro Thumbnails"],
+    "index": [None, {"as_of": "2027-01-01", "sha256": "f"*64}],
+    "access": ["test-only", "on-demand", "TRACK-OPEN"],
+    "base_url": [study["box_art"]["base_url"].replace("net/", "net:443/"),
+                 study["box_art"]["base_url"].replace("fi.", "user@fi."),
+                 study["box_art"]["base_url"] + "../"]
+}.items():
+    for value in values:
+        broken = deepcopy(study)
+        (broken["games"][0] if field=="cover" else broken["box_art"])[field] = value
+        write(broken, track_members)
+        run(live, changed, status=1)
 run(v1, v3)
 run(v2, plain)
 run(v3, plain, status=1)

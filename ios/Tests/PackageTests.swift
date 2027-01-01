@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import MediaPlayer
 import XCTest
 @testable import CirrusRetro
@@ -713,11 +714,13 @@ final class PackageTests: XCTestCase {
 }
 
 private actor StudyTransport: ArtworkTransport {
-    let png: Data
+    let bytes: Data
+    let mime: String
     var paths = [String]()
     let missingPath: String?
-    init(_ png: Data, missingPath: String? = nil) {
-        self.png = png
+    init(_ bytes: Data, missingPath: String? = nil, mime: String = "image/png") {
+        self.bytes = bytes
+        self.mime = mime
         self.missingPath = missingPath
     }
     func fetch(_ request: CoverRequest, conditions: ArtworkHeaders) async throws -> ArtworkResponse {
@@ -725,7 +728,7 @@ private actor StudyTransport: ArtworkTransport {
         if request.path == missingPath {
             return ArtworkResponse(status: 404, headers: ["cache-control":"max-age=2678400", "age":"345600"])
         }
-        return ArtworkResponse(status: 200, headers: ["content-type": "image/png", "cache-control": "max-age=3600"], bytes: png)
+        return ArtworkResponse(status: 200, headers: ["content-type": mime, "cache-control": "max-age=3600"], bytes: bytes)
     }
 }
 
@@ -743,7 +746,7 @@ extension PackageTests {
         let original = try installed()
         let before = original.soundtracks.mapValues { $0.music.map(\.id) }
         XCTAssertEqual(before["disc-base"]?.count, 3)
-        for name in ["invalid-url-v3", "invalid-dimensions-v3", "invalid-escape-v3"] {
+        for name in ["invalid-url-v3", "invalid-dimensions-v3", "invalid-escape-v3", "invalid-access-v3"] {
             XCTAssertThrowsError(try store.install(pack(name)))
         }
         XCTAssertThrowsError(try CollectionStore(applicationSupport: root, available: { _ in 0 }).install(v3))
@@ -773,6 +776,66 @@ extension PackageTests {
         XCTAssertThrowsError(try store.install(pack("nes-v2")))
     }
 
+    func testTrackOpenUpgradeRequiresSeparateAuthorizationAndExplicitVisit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = CollectionStore(applicationSupport: root)
+        for name in ["nes-v2", "nes-v3", "libretro-v3"] {
+            XCTAssertTrue(try store.install(pack(name)))
+        }
+        let cdn = CollectionCatalog(try XCTUnwrap(store.contents().items.first))
+        let first = try XCTUnwrap(cdn.covers["game-study"])
+        let png = try XCTUnwrap(members("libretro-v3")["artwork/console.png"])
+        let bytes = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(target, try ArtworkImage.decode(png, kind: .cover), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        let mock = StudyTransport(bytes as Data, missingPath: first.path, mime: "image/jpeg")
+        let service = ArtworkService(root: root.appendingPathComponent("cache"), transport: mock)
+        await service.configure(1, packages: [cdn.collection.id: cdn], enabled: [.libretro], clear: false)
+        let miss = await service.cover(first, version: 1)
+        guard case .missing(.http(404), _) = miss else { return XCTFail("Expected cached CDN miss") }
+
+        XCTAssertThrowsError(try store.install(pack("invalid-access-v3")))
+        XCTAssertEqual(try store.contents().items.first?.generation, cdn.collection.generation)
+        XCTAssertTrue(try store.install(pack("track-open-v3")))
+        let installed = CollectionCatalog(try XCTUnwrap(store.contents().items.first))
+        XCTAssertEqual(installed.collection.id, cdn.collection.id)
+        XCTAssertEqual(installed.tracks.count, 16)
+        XCTAssertEqual(installed.soundtracks.mapValues { $0.music.map(\.id) }, cdn.soundtracks.mapValues { $0.music.map(\.id) })
+        XCTAssertFalse(installed.collection.verifiedOwnerMapping)
+        let id = installed.collection.id
+        XCTAssertNil(installed.trackRequest(for: .game(collection: id, id: "game-study")))
+        let request = try XCTUnwrap(installed.trackRequest(for: .soundtrack(collection: id, id: "disc-base")))
+        XCTAssertEqual(request.provider, .zophar)
+        XCTAssertTrue(request.synthetic)
+        XCTAssertNotEqual(request.key, first.key)
+        XCTAssertNil(request.ownerGeneration)
+        for version: UInt64 in [2, 3] {
+            await service.configure(version, packages: [id: installed], enabled: version == 2 ? [.libretro] : [.zophar],
+                                    ownerGeneration: installed.collection.generation, clear: false)
+            let denied = await service.cover(request, version: version, opening: TrackOpening(request, version: version))
+            XCTAssertNil(denied.image)
+        }
+
+        // Bypass fixture exclusion only inside the isolated mock service.
+        await service.configure(4, keys: [request.key])
+        let noVisit = await service.cover(request, version: 4)
+        XCTAssertNil(noVisit.image)
+        let before = await mock.paths
+        XCTAssertEqual(before, [first.path])
+        let opening = TrackOpening(request, version: 4)
+        let opened = await service.cover(request, version: 4, opening: opening)
+        XCTAssertNotNil(opened.image)
+        let cached = await service.cover(request, version: 4, opening: opening)
+        XCTAssertNotNil(cached.image)
+        let paths = await mock.paths
+        XCTAssertEqual(paths, [first.path, "/soundcovers/nintendo-nes-nsf/nes_cirrus_synthetic_study.jpg"])
+        await service.configure(5, packages: [id: installed], enabled: [], clear: false)
+        let revoked = await service.cover(request, version: 5)
+        XCTAssertNil(revoked.image)
+    }
+
     func testTrackPagesSelectOnlyTheirOwnGamesCover() async throws {
         // Same title, distinct IDs and covers. One game opens directly and
         // the other requires a soundtrack selection (also reachable by search).
@@ -797,7 +860,7 @@ extension PackageTests {
         let package = try XCTUnwrap(library.packages["multi-nsf"])
         let mock = StudyTransport(try XCTUnwrap(payload["artwork/console.png"]))
         let service = ArtworkService(root: root.appendingPathComponent("cache"), transport: mock)
-        await service.configure(1, packages: library.packages, enabled: true, clear: false)
+        await service.configure(1, packages: library.packages, enabled: [.libretro], clear: false)
 
         XCTAssertEqual(package.games(matching: "Imaginary").count, 2)
         guard case .tracks(let direct) = package.gameDestination("single"),

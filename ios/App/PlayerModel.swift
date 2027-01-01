@@ -291,6 +291,13 @@ final class PlayerModel: ObservableObject {
     let artwork = ArtworkService()
     private let defaults: UserDefaults
     @Published private(set) var remoteArtwork: Bool
+    @Published private(set) var zopharGeneration: UUID?
+    // Separate from preferences restored from backups. If iOS reclaims
+    // this small local grant, the owner must opt in again.
+    private let grantURL = URL.cachesDirectory.appendingPathComponent("CirrusZopharGrant")
+    var verifiedNES: InstalledCollection? {
+        catalog.collections.first { $0.verifiedOwnerMapping && $0.manifest.box_art?.access == "track-open" }
+    }
     @Published private(set) var artworkVersion: UInt64?
     @Published private(set) var artworkMessage: String?
     private var artworkRevision: UInt64 = 0
@@ -299,7 +306,35 @@ final class PlayerModel: ObservableObject {
     func setRemoteArtwork(_ enabled: Bool) {
         defaults.set(enabled, forKey: "artwork.privateUS.v1")
         remoteArtwork = enabled
-        refreshArtwork(clear: !enabled)
+        refreshArtwork()
+    }
+
+    func setZopharArtwork(_ enabled: Bool) {
+        guard !busy else { return }
+        if enabled {
+            guard let generation = verifiedNES?.generation else { return }
+            do {
+                try Data(generation.uuidString.utf8).write(to: grantURL, options: .atomic)
+                defaults.set(generation.uuidString, forKey: "artwork.zophar.grant")
+                zopharGeneration = generation
+            } catch {
+                artworkMessage = "Couldn’t save local authorization."
+                return
+            }
+        } else {
+            defaults.removeObject(forKey: "artwork.zophar.grant")
+            zopharGeneration = nil
+            try? FileManager.default.removeItem(at: grantURL)
+        }
+        refreshArtwork()
+    }
+
+    func showsArtwork(_ collection: InstalledCollection) -> Bool {
+        guard let art = collection.manifest.box_art else { return false }
+        if art.access == "track-open" {
+            return collection.verifiedOwnerMapping && collection.generation == zopharGeneration
+        }
+        return remoteArtwork
     }
 
     func consoleURL(_ item: InstalledCollection) -> URL { library.collections.consoleURL(for: item) }
@@ -310,15 +345,20 @@ final class PlayerModel: ObservableObject {
         artworkRevision += 1
         let version = artworkRevision
         let previous = artworkUpdate, packages = catalog.packages
-        let enabled = remoteArtwork
+        let owner = zopharGeneration
+        var providers = Set<CoverProvider>()
+        if remoteArtwork { providers.insert(.libretro) }
+        if owner != nil { providers.insert(.zophar) }
+        let enabled = providers
         artworkUpdate = Task { [weak self, artwork] in
             await previous?.value
-            let success = await artwork.configure(version, packages: packages, enabled: enabled, clear: clear)
+            let success = await artwork.configure(version, packages: packages,
+                                                  enabled: enabled, ownerGeneration: owner, clear: clear)
             guard let self, self.artworkRevision == version else { return }
             if clear {
                 self.artworkMessage = success ? "Artwork cache cleared." : "Unable to clear the artwork cache. Please try again."
             }
-            self.artworkVersion = enabled && success ? version : nil
+            self.artworkVersion = !enabled.isEmpty && success ? version : nil
             self.artworkUpdate = nil
         }
     }
@@ -433,6 +473,13 @@ final class PlayerModel: ObservableObject {
                 self.libraryMessage = notices.isEmpty ? nil : notices.joined(separator: "\n")
                 self.importProgress = nil
                 self.importing = false
+                if let generation = self.verifiedNES?.generation,
+                   self.defaults.string(forKey: "artwork.zophar.grant") == generation.uuidString,
+                   let data = try? Data(contentsOf: self.grantURL), data == Data(generation.uuidString.utf8) {
+                    self.zopharGeneration = generation
+                } else {
+                    self.zopharGeneration = nil
+                }
                 self.busy = false
                 self.refreshArtwork()
             }

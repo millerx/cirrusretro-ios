@@ -17,8 +17,10 @@ final class ArtworkCache {
     private struct Usage {
         var last: Date
         let cost: Int
+        var deadline: Date?
     }
     private let root: URL
+    private let now: @Sendable () -> Date
     private let files = FileManager.default
     private let diskLimit, memoryLimit: Int
     private var disk = [String: Usage]()
@@ -27,13 +29,19 @@ final class ArtworkCache {
     private var loaded = false
     private var serial = 0.0
 
-    init(root: URL, diskLimit: Int = 128 << 20, memoryLimit: Int = 32 << 20) {
+    init(root: URL, diskLimit: Int = 128 << 20, memoryLimit: Int = 32 << 20,
+         now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
         self.root = root
         self.diskLimit = diskLimit
         self.memoryLimit = memoryLimit
     }
 
     private func url(_ key: String) -> URL { root.appendingPathComponent(key) }
+
+    // Recover deadlines on launch without decoding pixels or retaining
+    // thumbnail data. Old Libretro records have no hard deletion deadline.
+    private struct Metadata: Decodable { let policy: ArtworkPolicy }
 
     private func load() throws {
         guard !loaded else { return }
@@ -50,10 +58,33 @@ final class ArtworkCache {
                 try? files.removeItem(at: file)
                 continue
             }
-            disk[name] = Usage(last: values.contentModificationDate ?? .distantPast, cost: max(size, values.fileAllocatedSize ?? 0))
+            let policy = autoreleasepool { () -> ArtworkPolicy? in
+                guard let bytes = try? MusicImport.read(file, limit: 5 << 20) else { return nil }
+                return try? PropertyListDecoder().decode(Metadata.self, from: bytes).policy
+            }
+            guard let policy, !policy.expired(now()) else {
+                try? files.removeItem(at: file)
+                continue
+            }
+            disk[name] = Usage(last: values.contentModificationDate ?? .distantPast,
+                               cost: max(size, values.fileAllocatedSize ?? 0), deadline: policy.discardAfter)
         }
         loaded = true
         trimDisk()
+    }
+
+    @discardableResult
+    func purgeExpired() -> Date? {
+        let date = now()
+        var next: Date?
+        for entries in [disk, usage] {
+            for (key, entry) in entries {
+                guard let deadline = entry.deadline else { continue }
+                if date >= deadline { remove(key) }
+                else { next = min(next ?? deadline, deadline) }
+            }
+        }
+        return next
     }
 
     private func trimDisk() {
@@ -69,7 +100,7 @@ final class ArtworkCache {
     private func remember(_ key: String, _ value: Value) {
         serial += 1
         let cost = value.image.bytesPerRow * value.image.height
-        usage[key] = Usage(last: Date(timeIntervalSinceReferenceDate: serial), cost: cost)
+        usage[key] = Usage(last: Date(timeIntervalSinceReferenceDate: serial), cost: cost, deadline: value.policy?.discardAfter)
         memory[key] = value
         var total = usage.values.reduce(0) { $0 + $1.cost }
         while total > memoryLimit, let oldest = usage.min(by: { $0.value.last < $1.value.last }) {
@@ -81,6 +112,10 @@ final class ArtworkCache {
 
     func lookup(_ key: String) -> Value? {
         try? load()
+        if let deadline = disk[key]?.deadline ?? usage[key]?.deadline, now() >= deadline {
+            remove(key)
+            return nil
+        }
         if disk[key] != nil {
             let date = Date()
             disk[key]?.last = date
@@ -94,7 +129,7 @@ final class ArtworkCache {
         do {
             let data = try MusicImport.read(url(key), limit: 5 << 20)
             let saved = try PropertyListDecoder().decode(Stored.self, from: data)
-            guard saved.key == key, saved.policy.storable, Recording.contentID(saved.thumbnail) == saved.digest else {
+            guard saved.key == key, saved.policy.storable, !saved.policy.expired(now()), Recording.contentID(saved.thumbnail) == saved.digest else {
                 throw ArtworkFailure.invalid
             }
             let result = Value(image: try ArtworkImage.decode(saved.thumbnail, kind: .cached), policy: saved.policy)
@@ -108,7 +143,7 @@ final class ArtworkCache {
 
     func save(_ key: String, image: CGImage, policy: ArtworkPolicy? = nil) {
         if let policy {
-            guard policy.storable else { remove(key); return }
+            guard policy.storable, !policy.expired(now()) else { remove(key); return }
             do {
                 try load()
                 let png = try ArtworkImage.encode(image)
@@ -117,7 +152,7 @@ final class ArtworkCache {
                 let file = url(key)
                 try bytes.write(to: file, options: .atomic)
                 let size = try file.resourceValues(forKeys: [.fileAllocatedSizeKey]).fileAllocatedSize ?? 0
-                disk[key] = Usage(last: Date(), cost: max(bytes.count, size))
+                disk[key] = Usage(last: Date(), cost: max(bytes.count, size), deadline: policy.discardAfter)
                 trimDisk()
             } catch {
                 // Never let an older disk policy outlive a replacement.

@@ -6,14 +6,29 @@ struct ArtworkSettings: View {
     var body: some View {
         Form {
             Section {
+                if let item = model.verifiedNES {
+                    Text("Verified NES collection · Revision \(item.manifest.revision)")
+                    Text("For private US identification on this iPhone only. Opening a game’s tracks can request one image. Zophar’s Domain sees the image filename and your IP address. No background downloads or automatic retries.")
+                    Toggle("Show Zophar box art", isOn: Binding(get: { model.zopharGeneration == item.generation },
+                                                                 set: { model.setZopharArtwork($0) }))
+                        .disabled(model.busy)
+                } else {
+                    Text("Import the verified owner NES package to enable Zophar box art.")
+                }
+            } header: {
+                Text("Zophar’s Domain")
+            } footer: {
+                Text("Turning this off removes Zophar thumbnails. A replacement collection needs separate approval.")
+            }
+            Section {
                 Text("For private, noncommercial identification in the United States only. Box art loads only when you open a game’s tracks. Each request tells Libretro the image name and your device’s IP address. Music works offline.")
                 Toggle("Show Libretro box art", isOn: Binding(get: { model.remoteArtwork }, set: {
                     model.setRemoteArtwork($0)
                 }))
             } header: {
-                Text("Optional downloads")
+                Text("Libretro Thumbnails")
             } footer: {
-                Text("Turning this off removes downloaded artwork. Console photos come from your collections.")
+                Text("Turning this off removes Libretro thumbnails. Console photos come from your collections.")
             }
             Section {
                 Button("Clear artwork cache", role: .destructive) {
@@ -62,29 +77,33 @@ struct ConsoleThumbnail: View {
 
 struct SoundtrackCover: View {
     let name: String
+    let provider: CoverProvider?
     let result: CoverResult?
+    private var hostName: String { provider == .zophar ? "Zophar’s Domain" : "Libretro" }
 
     private func reason(_ issue: CoverResult.Issue) -> String {
         switch issue {
+        case .denied: return "The provider denied access. Requests have stopped."
+        case .reopen: return "Open the tracks again to check for a cover."
         case .unavailable: return "Box art unavailable."
         case .unmapped: return "No cover listed for this game."
         case .localOnly: return "This collection uses offline references."
         case .offline: return "Offline. No usable cached cover."
-        case .connection: return "Couldn’t reach Libretro."
-        case .verification: return "Couldn’t verify a safe connection to Libretro."
-        case .response: return "Unexpected response from Libretro."
+        case .connection: return "Couldn’t reach \(hostName)."
+        case .verification: return "Couldn’t verify a safe connection to \(hostName)."
+        case .response: return "Unexpected response from \(hostName)."
         case .image: return "The cover failed image validation."
-        case .noTransform: return "Libretro doesn’t allow resizing this image."
-        case .http(404): return "Cover not found at Libretro (404)."
-        case .http(let status): return "Libretro returned HTTP \(status)."
-        case .providerPaused: return "Libretro requests paused."
+        case .noTransform: return "\(hostName) doesn’t allow resizing this image."
+        case .http(404): return "Cover not found at \(hostName) (404)."
+        case .http(let status): return "\(hostName) returned HTTP \(status)."
+        case .providerPaused: return "\(hostName) requests paused."
         case .retryPaused: return "Cover requests paused for this game."
         }
     }
 
     var body: some View {
         HStack(spacing: 16) {
-            Thumbnail(image: result?.image, label: "Box art for \(name) from Libretro Thumbnails", symbol: "gamecontroller")
+            Thumbnail(image: result?.image, label: "Box art for \(name) from \(provider?.rawValue ?? hostName)", symbol: "gamecontroller")
                 .frame(width: 104, height: 132)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: name).font(.headline)
@@ -99,6 +118,9 @@ struct SoundtrackCover: View {
                     }
                 } else {
                     Text("Loading cover…").font(.subheadline)
+                }
+                if let provider {
+                    Text("\(provider.rawValue) · Private US identification only").font(.caption)
                 }
                 Text("Artwork credits").font(.subheadline).foregroundStyle(.secondary)
             }
@@ -141,6 +163,8 @@ struct ArtworkCredits: View {
                         notice("Index SHA-256", index.sha256)
                         notice("Release evidence where used", "No-Intro · https://datomatic.no-intro.org/terms.html")
                         Text("Artwork belongs to its respective rights holders. Libretro Thumbnails hosts the images. For private US identification only. No redistribution or endorsement.")
+                    } else if art.access == "track-open" {
+                        Text("Zophar’s Domain hosts the images. Owner-supplied NES mapping for private US identification only. Artwork belongs to its respective rights holders. No redistribution or endorsement.")
                     } else {
                         Text("Offline reference only. No images are requested.")
                     }

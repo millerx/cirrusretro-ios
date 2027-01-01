@@ -4,18 +4,19 @@ import ImageIO
 // Import, disk reads and remote responses share one serial decoder. Never
 // send metadata (including compressed ICC profiles or EXIF) to ImageIO.
 enum ArtworkImage {
-    enum Kind { case png, jpeg, cover, cached }
+    enum Kind { case png, jpeg, cover, remoteJPEG, cached }
     static let invalid = PlayerFailure("Invalid or oversized artwork")
     private static let decoder = DispatchQueue(label: "CirrusRetro.images", qos: .utility)
 
     static func decode(_ bytes: Data, kind: Kind) throws -> CGImage {
         try decoder.sync {
             try autoreleasepool {
-                let game = kind == .cover || kind == .cached
+                let game = kind == .cover || kind == .remoteJPEG || kind == .cached
                 guard bytes.count <= (game ? 4 : 12) << 20 else { throw invalid }
                 let clean = try bytes.withUnsafeBytes { raw in
                     let b = raw.bindMemory(to: UInt8.self)
-                    return try kind == .jpeg ? jpeg(b) : png(b, game: game, cached: kind == .cached)
+                    if kind == .jpeg || kind == .remoteJPEG { return try jpeg(b, game: game) }
+                    return try png(b, game: game, cached: kind == .cached)
                 }
                 guard let source = CGImageSourceCreateWithData(clean as CFData, nil),
                       CGImageSourceGetCount(source) == 1,
@@ -197,11 +198,11 @@ enum ArtworkImage {
         }
     }
 
-    private static func jpeg(_ b: Bytes) throws -> Data {
+    private static func jpeg(_ b: Bytes, game: Bool) throws -> Data {
         func word(_ p: Int) -> Int { Int(b[p]) * 256 + Int(b[p+1]) }
         guard b.count > 4, word(0) == 0xffd8 else { throw invalid }
         var clean = Data(b.prefix(2))
-        var p = 2, rows = 0, cols = 0, restart = 0
+        var p = 2, rows = 0, cols = 0, restart = 0, metadata = 0
         var frame = [Int:(blocks: Int, quant: Int)]()
         var tables = [Int:Huffman](), quant = Set<Int>()
         for _ in 0..<4096 {
@@ -212,6 +213,8 @@ enum ArtworkImage {
             guard p <= end, end <= b.count else { throw invalid }
             switch marker {
             case 0xe0...0xef:
+                metadata += end - p
+                guard !game || metadata <= 512 << 10 else { throw invalid }
                 p = end
                 continue
             case 0xdb:
@@ -235,7 +238,7 @@ enum ArtworkImage {
             case 0xc0:
                 guard frame.isEmpty, end == p + 15, b[p] == 8, b[p+5] == 3 else { throw invalid }
                 let h = word(p+1), w = word(p+3)
-                try dimensions(w, h)
+                try dimensions(w, h, game: game)
                 var mx = 0, my = 0
                 for i in stride(from: p+6, to: end, by: 3) {
                     let id = Int(b[i]), x = Int(b[i+1] >> 4), y = Int(b[i+1] & 15)

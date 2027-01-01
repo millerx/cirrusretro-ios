@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import ImageIO
 
 private final class Clock: @unchecked Sendable {
     private let lock = NSLock()
@@ -53,12 +54,38 @@ private actor Mock: ArtworkTransport {
         let offline = PackManifest.BoxArt(base_url: "https://fi.zophar.net/soundcovers/nintendo-nes-nsf/",
                                            provider: "Offline", rights: "No retrieval", access: "offline-only", index: nil)
         check(offline.accepts("abc.jpg", console: "nes") && CoverRequest(offline, name: "abc.jpg", console: "nes") == nil)
-        for (console, directory) in CoverRequest.directories {
+        let directories = [
+            "nes": "Nintendo%20-%20Nintendo%20Entertainment%20System",
+            "snes": "Nintendo%20-%20Super%20Nintendo%20Entertainment%20System",
+            "genesis": "Sega%20-%20Mega%20Drive%20-%20Genesis"
+        ]
+        for (console, directory) in directories {
             let art = PackManifest.BoxArt(base_url: "https://thumbnails.libretro.com/\(directory)/Named_Boxarts/",
                                           provider: "Libretro Thumbnails", rights: "Test", access: "on-demand", index: manifest.box_art!.index)
             check(CoverRequest(art, name: "A... B+$~.png", console: console)?.path == "/\(directory)/Named_Boxarts/A...%20B%2B%24~.png")
             check(CoverRequest(art, name: "A.png", console: console == "nes" ? "genesis" : "nes") == nil)
         }
+        // Pin the existing on-wire contract and cache identity independently
+        // of the profile. Only assemble bytes here. Nothing opens a socket.
+        check(request.provider == .libretro)
+        check(request.provider.policy.host == "thumbnails.libretro.com")
+        let target = "https://thumbnails.libretro.com" + request.path
+        check(request.key == Recording.contentID(Data(("private-us-v1\n" + target).utf8)))
+        let wire = try request.httpRequest(conditions: [:])
+        let expected = ["GET \(request.path) HTTP/1.1", "Host: thumbnails.libretro.com", "Connection: close",
+                        "Accept: image/png", "Accept-Encoding: identity", "", ""].joined(separator: "\r\n")
+        check(wire == Data(expected.utf8))
+        for override in [["Host":"example.invalid"], ["Accept":"image/jpeg"], ["If-None-Match":"x\r\nHost: y"]] {
+            check((try? request.httpRequest(conditions: override)) == nil)
+        }
+        let unknown = PackManifest.BoxArt(base_url: manifest.box_art!.base_url, provider: "Unknown",
+                                           rights: "Study", access: "on-demand", index: manifest.box_art!.index)
+        check(!unknown.accepts("Study.png", console: "nes"))
+        let wrongFormat = ArtworkResponse(status: 200, headers: ["content-type":"image/jpeg"], bytes: png)
+        check((try? wrongFormat.checkImage(for: request.provider)) == nil)
+        var wrongParser = ArtworkHTTP(for: request)
+        let mismatch = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 1\r\n\r\nx"
+        check((try? wrongParser.receive(Data(mismatch.utf8), eof: true)) == nil)
         for ip: [UInt8] in [[0,0,0,0],[10,0,0,1],[127,1,1,1],[100,65,0,1],[169,254,0,9],[172,31,0,0],
                             [192,168,1,1],[224,0,0,1],[255,255,255,255],[203,0,113,3],
                             Array(repeating: 0, count: 10)+[255,255,10,0,0,1],
@@ -81,7 +108,7 @@ private actor Mock: ArtworkTransport {
             preconditionFailure("Accepted mixed answers")
         } catch ArtworkFailure.blocked {}
         check(attempts.isEmpty)
-        var parser = ArtworkHTTP()
+        var parser = ArtworkHTTP(for: request)
         let header = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nTransfer-Encoding: chunked\r\n\r\n"
         let raw = Data((header + String(png.count, radix: 16) + "\r\n").utf8) + png + Data("\r\n0\r\n\r\n".utf8)
         var received: ArtworkResponse?
@@ -89,7 +116,7 @@ private actor Mock: ArtworkTransport {
         check(received?.bytes == png)
         for bad in ["Content-Length: 4194305", "Content-Length: 1\r\nContent-Length: 1",
                     "Transfer-Encoding: gzip", "Content-Encoding: br", "Transfer-Encoding: chunked\r\nContent-Length: 1"] {
-            var invalid = ArtworkHTTP()
+            var invalid = ArtworkHTTP(for: request)
             do {
                 _ = try invalid.receive(Data("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\(bad)\r\n\r\n".utf8))
                 preconditionFailure("Accepted invalid framing")
@@ -117,6 +144,26 @@ private actor Mock: ArtworkTransport {
         check(weak.matches304(["etag":"\"abc\""]))
         check(!weak.matches304(["etag":"\"ABC\""]))
         check(!weak.matches304(["etag":"abc"]))
+        // A provider must be explicitly enabled for this generation, even
+        // when both the manifest and the cached rendition are valid.
+        let sandbox = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: sandbox) }
+        let store = CollectionStore(applicationSupport: sandbox)
+        check(try store.install(from: fixtures.appendingPathComponent("libretro-v3.cirruspack")))
+        let library = LibraryCatalog(collections: try store.contents().items)
+        let providerMock = Mock()
+        let scoped = ArtworkService(root: sandbox.appendingPathComponent("cache"), transport: providerMock)
+        await scoped.configure(1, packages: library.packages, enabled: [], clear: false)
+        check(await scoped.cover(request, version: 1).image == nil)
+        await scoped.configure(2, packages: library.packages, enabled: [.libretro], clear: false)
+        check(await providerMock.calls.isEmpty)
+        await providerMock.send(.success(ok))
+        check(await scoped.cover(request, version: 2).image != nil)
+        await scoped.configure(3, packages: library.packages, enabled: [], clear: false)
+        check(await scoped.cover(request, version: 2).image == nil)
+        check(await scoped.cover(request, version: 3).image == nil)
+        check(await providerMock.calls.count == 1)
+
         let mock = Mock()
         let service = ArtworkService(root: root, transport: mock, now: { clock.now() }, pause: { clock.add(2) })
         func get() async -> CGImage? { await service.cover(request, version: 1).image }
@@ -191,7 +238,7 @@ private actor Mock: ArtworkTransport {
         await rules.send(.success(.init(status: 304, headers: ["cache-control":"no-store"])))
         check(await demand() != nil)
         check(ArtworkCache(root: root).lookup(requests[0].key) == nil)
-        for status in [302, 403, 503] {
+        for status in [302, 503] {
             await rules.send(.success(.init(status: status, headers: ["location":"https://example.invalid", "retry-after":"1000"])))
             check(await demand() == nil)
             if status != 302 { check(await demand(1) == nil) }
@@ -230,7 +277,7 @@ private actor Mock: ArtworkTransport {
         await expectMissing(2, 6, .verification, limited)
         await expectMissing(2, 7, .image, limited)
 
-        var oversize = ArtworkHTTP()
+        var oversize = ArtworkHTTP(for: request)
         let start = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"
         check(try oversize.receive(Data(start.utf8) + Data(count: 4 << 20)) == nil)
         do {
@@ -248,6 +295,130 @@ private actor Mock: ArtworkTransport {
         let small = ArtworkCache(root: root, diskLimit: 1, memoryLimit: 1)
         small.save(request.key, image: pair.0!, policy: policy("max-age=10"))
         check(small.lookup(request.key) == nil)
+        try await checkTrackOpen(fixtures, png, request)
         print("Provider, HTTP, cache, deduplication, retry, concurrency and cancellation checks passed")
+    }
+
+    static func checkTrackOpen(_ fixtures: URL, _ png: Data, _ cdn: CoverRequest) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let zip = try StoredArchive(Data(contentsOf: fixtures.appendingPathComponent("track-open-v3.cirruspack")))
+        let manifest = try PackManifest.decode(zip["manifest.json"]!)
+        let request = manifest.request(for: manifest.games[0])!
+        check(request.synthetic && request.provider == .zophar && request.ownerGeneration == nil)
+        check(request.key != cdn.key && request.provider.policy.host == "fi.zophar.net")
+        let wire = try request.httpRequest(conditions: [:])
+        check(wire == Data(["GET /soundcovers/nintendo-nes-nsf/nes_cirrus_synthetic_study.jpg HTTP/1.1",
+                            "Host: fi.zophar.net", "Connection: close", "Accept: image/jpeg",
+                            "Accept-Encoding: identity", "", ""].joined(separator: "\r\n").utf8))
+        check(CoverRequest(manifest.box_art!, name: "nes_a.jpg", console: "snes") == nil)
+        let source = try ArtworkImage.decode(png, kind: .cover)
+        let bytes = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, source, nil)
+        check(CGImageDestinationFinalize(dest))
+        let jpeg = bytes as Data
+        let decoded = try ArtworkImage.decode(jpeg, kind: .remoteJPEG)
+        check(decoded.width == source.width && decoded.height == source.height)
+        var parser = ArtworkHTTP(for: request)
+        let start = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpeg.count)\r\n\r\n"
+        check(try parser.receive(Data(start.utf8) + jpeg)?.bytes == jpeg)
+        var swapped = ArtworkHTTP(for: request)
+        let wrong = start.replacingOccurrences(of: "image/jpeg", with: "image/png")
+        check((try? swapped.receive(Data(wrong.utf8) + jpeg)) == nil)
+        check((try? ArtworkImage.decode(jpeg, kind: .cover)) == nil)
+        check((try? ArtworkImage.decode(jpeg, kind: .cached)) == nil)
+        let frame = jpeg.range(of: Data([255,192,0,17,8]))!.lowerBound
+        var progressive = jpeg, wide = jpeg, large = jpeg
+        progressive[frame+1] = 194
+        wide.replaceSubrange(frame+7...frame+8, with: [12,1])
+        large.replaceSubrange(frame+5...frame+8, with: [12,0,12,0])
+        let metadata = Data([255,225,255,255]) + Data(count: 65533)
+        var bomb = Data([255,216])
+        for _ in 0..<9 { bomb.append(metadata) }
+        bomb.append(jpeg.dropFirst(2))
+        for bad in [png, progressive, wide, large, bomb, jpeg + jpeg, Data(jpeg.dropLast()), Data(count: (4 << 20)+1)] {
+            check((try? ArtworkImage.decode(bad, kind: .remoteJPEG)) == nil)
+        }
+
+        let date = ArtworkPolicy.date("Sun, 06 Nov 1994 08:49:37 GMT")!
+        let base = ["date":"Sun, 06 Nov 1994 08:49:37 GMT","last-modified":"Sat, 05 Nov 1994 08:49:37 GMT","age":"100"]
+        func heuristic(_ extra: ArtworkHeaders, status: Int = 200) -> ArtworkPolicy {
+            ArtworkPolicy(base.merging(extra) { _, new in new }, sent: date, now: date, provider: .zophar, status: status)
+        }
+        check(heuristic([:]).expiry == date.addingTimeInterval(8540))
+        check(heuristic(["cache-control":"max-age=120"]).expiry == date.addingTimeInterval(20))
+        check(!ArtworkPolicy(base, sent: date, now: date).fresh(date))
+        check(!heuristic([:], status: 404).fresh(date))
+        for headers in [["date":"bad"],["last-modified":"bad"],["expires":"bad"],["cache-control":"must-revalidate"],
+                        ["cache-control":"no-cache"],["cache-control":"no-store"],["cache-control":"max-age=x"]] {
+            check(!heuristic(headers).fresh(date))
+        }
+
+        let mock = Mock(), clock = Clock()
+        let service = ArtworkService(root: root, transport: mock, now: { clock.now() },
+                                     pause: { preconditionFailure("Unexpected retry") })
+        let other = CoverRequest(manifest.box_art!, name: "nes_mock.jpg", console: "nes")!
+        let ok = ArtworkResponse(status: 200, headers: ["content-type":"image/jpeg", "cache-control":"max-age=60",
+                                                        "etag":"\"one\""], bytes: jpeg)
+        await service.configure(1, keys: [cdn.key])
+        await mock.send(.success(.init(status: 404, headers: ["cache-control":"max-age=2000000"])))
+        check(await service.cover(cdn, version: 1).image == nil)
+        await service.configure(2, keys: [cdn.key, request.key, other.key])
+        func open(_ req: CoverRequest) async -> CoverResult {
+            await service.cover(req, version: 2, opening: TrackOpening(req, version: 2))
+        }
+        check(await service.cover(request, version: 2).image == nil)
+        let obsolete = TrackOpening(request, version: 2)
+        obsolete.invalidate()
+        check(await service.cover(request, version: 2, opening: obsolete).image == nil)
+        check(await mock.calls.count == 1)
+        await mock.send(.success(ok))
+        let visit = TrackOpening(request, version: 2)
+        async let a = service.cover(request, version: 2, opening: visit)
+        async let b = service.cover(request, version: 2, opening: TrackOpening(request, version: 2))
+        let pair = await (a,b)
+        check(pair.0.image != nil && pair.1.image != nil)
+        check(await mock.calls.count == 2)
+        check(await mock.calls.last!.isEmpty)
+        clock.add(61)
+        check(await service.cover(request, version: 2, opening: visit).image == nil)
+        check(await mock.calls.count == 2)
+        await mock.send(.success(.init(status:304, headers:["etag":"\"one\""])))
+        check(await open(request).image != nil)
+        check(await mock.calls.last?["If-None-Match"] == "\"one\"")
+        clock.add(ArtworkPolicy.ceiling - 1)
+        await mock.send(.failure(.offline))
+        check(await open(request).image != nil)
+        let cold = ArtworkCache(root: root, now: { clock.now() })
+        check(cold.lookup(request.key) != nil)
+        clock.add(1)
+        check(cold.lookup(request.key) == nil)
+        await service.purgeExpired()
+        check(!FileManager.default.fileExists(atPath: root.appendingPathComponent(request.key).path))
+        await mock.send(.failure(.transient))
+        check(await open(request).image == nil)
+        check(await mock.calls.last!.isEmpty)
+        check(await open(request).image == nil)
+        check(await mock.calls.count == 5)
+        clock.add(900)
+        await mock.send(.success(ok), .success(ok))
+        async let x = service.cover(request, version: 2, opening: TrackOpening(request, version: 2))
+        async let y = service.cover(other, version: 2, opening: TrackOpening(other, version: 2))
+        let results = await (x,y)
+        check(results.0.image != nil && results.1.image != nil)
+        check(await mock.peak == 1)
+        clock.add(61)
+        await mock.send(.success(.init(status: 403, headers: [:])))
+        check(await open(request).image == nil)
+        clock.add(10000)
+        check(await open(other).image == nil)
+        check(await mock.calls.count == 8)
+        check(ArtworkCache(root: root, now: { clock.now() }).lookup(request.key) == nil)
+        check(ArtworkCache(root: root, now: { clock.now() }).lookup(other.key) == nil)
+        clock.add(ArtworkPolicy.ceiling)
+        let restarted = ArtworkCache(root: root, now: { clock.now() })
+        check(restarted.lookup(other.key) == nil)
+        print("Track-open grants, JPEG, negative cache isolation, hard expiry and provider denial passed")
     }
 }

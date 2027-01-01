@@ -11,8 +11,8 @@ struct ArtworkResponse {
     let headers: ArtworkHeaders
     var bytes = Data()
 
-    func checkImage() throws {
-        guard status == 200, headers["content-type"]?.lowercased() == "image/png",
+    func checkImage(for provider: CoverProvider) throws {
+        guard status == 200, headers["content-type"]?.lowercased() == provider.policy.format.rawValue,
               (headers["content-encoding"] ?? "identity").lowercased() == "identity",
               !bytes.isEmpty, bytes.count <= 4 << 20, headers["content-range"] == nil,
               headers["content-length"].map({ Int($0) == bytes.count }) ?? true else {
@@ -24,6 +24,10 @@ struct ArtworkResponse {
 // Single HTTP/1.x response, connection close. No redirects or challenge
 // handling. Bound both framing overhead and body independently of length.
 struct ArtworkHTTP {
+    private let provider: CoverProvider
+
+    init(for request: CoverRequest) { provider = request.provider }
+
     private var pending = Data()
     private var response: ArtworkResponse?
     private var chunked = false
@@ -70,14 +74,14 @@ struct ArtworkHTTP {
                 guard value.allSatisfy(\.isNumber), let size = Int(value), (1...Self.limit).contains(size) else { throw ArtworkFailure.invalid }
                 length = size
             }
-            guard headers["content-type"]?.lowercased() == "image/png",
+            guard headers["content-type"]?.lowercased() == provider.policy.format.rawValue,
                   (headers["content-encoding"] ?? "identity").lowercased() == "identity" else { throw ArtworkFailure.invalid }
         }
         if !chunked {
             guard pending.count <= (length ?? Self.limit) else { throw ArtworkFailure.invalid }
             if pending.count == length || eof {
                 response?.bytes = pending
-                try response?.checkImage()
+                try response?.checkImage(for: provider)
                 return response
             }
             return nil
@@ -102,7 +106,7 @@ struct ArtworkHTTP {
             pending.removeFirst(count + 2)
             if count == 0 {
                 guard pending.isEmpty else { throw ArtworkFailure.invalid }
-                try response?.checkImage()
+                try response?.checkImage(for: provider)
                 return response
             }
             chunk = nil
@@ -117,6 +121,7 @@ struct ArtworkPolicy: Codable {
     let headers: ArtworkHeaders
     let received: Date
     let expiry: Date
+    let discardAfter: Date?
     let storable: Bool
     let noTransform: Bool
     private let validate: Bool
@@ -129,7 +134,8 @@ struct ArtworkPolicy: Codable {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss 'GMT'"
-        return formatter.date(from: text)
+        guard let parsed = formatter.date(from: text), formatter.string(from: parsed) == text else { return nil }
+        return parsed
     }
 
     static func delay(_ value: String?, now: Date) -> TimeInterval {
@@ -140,8 +146,10 @@ struct ArtworkPolicy: Codable {
         return date(value)?.timeIntervalSince(now) ?? 0
     }
 
-    init(_ response: ArtworkHeaders, sent: Date, now: Date, prior: ArtworkPolicy? = nil) {
+    init(_ response: ArtworkHeaders, sent: Date, now: Date, prior: ArtworkPolicy? = nil,
+         provider: CoverProvider = .libretro, status: Int = 200) {
         received = now
+        discardAfter = provider == .zophar ? now.addingTimeInterval(Self.ceiling) : nil
         var fields = prior?.headers ?? [:]
         for key in ["cache-control","expires","vary","etag","last-modified","pragma"] {
             if let value = response[key] { fields[key] = value }
@@ -163,24 +171,37 @@ struct ArtworkPolicy: Codable {
         }
         noTransform = directives["no-transform"] != nil
         storable = matches && directives["no-store"] == nil && !noTransform
-        let date = Self.date(response["date"]) ?? now
+        let serverDate = Self.date(response["date"])
+        let date = serverDate ?? now
+        let expires = Self.date(fields["expires"])
         let age = seconds(response["age"] ?? "0")
-        let invalid = age == nil || (response["date"] != nil && Self.date(response["date"]) == nil)
+        let invalid = age == nil || (response["date"] != nil && serverDate == nil)
+            || (fields["expires"] != nil && expires == nil)
             || now < sent || (directives["max-age"]?.count ?? 0) > 1
         validate = invalid || directives["no-cache"] != nil || fields["pragma"]?.lowercased().contains("no-cache") == true
             || (directives["max-age"].map { seconds($0[0]) == nil } ?? false)
         mandatory = directives["must-revalidate"] != nil
         staleAllowance = directives["stale-if-error"].flatMap { $0.count == 1 ? seconds($0[0]) : 0 }
-        let lifetime = directives["max-age"].flatMap { seconds($0[0]) }
-            ?? Self.date(fields["expires"])?.timeIntervalSince(date) ?? 0
+        var lifetime = directives["max-age"].flatMap { seconds($0[0]) }
+            ?? expires?.timeIntervalSince(date) ?? 0
+        // Heuristics apply only to a cacheable representation, never to
+        // negative responses or a malformed or restrictive expiry.
+        if provider == .zophar, status == 200 || (status == 304 && prior != nil),
+           storable, !validate, !mandatory, fields["expires"] == nil,
+           directives.keys.allSatisfy({ ["public", "private"].contains($0) }),
+           let serverDate, let modified = Self.date(fields["last-modified"]), serverDate > modified {
+            lifetime = serverDate.timeIntervalSince(modified) / 10
+        }
         let initialAge = max(now.timeIntervalSince(date), (age ?? 0) + max(0, now.timeIntervalSince(sent)))
         expiry = now.addingTimeInterval(min(Self.ceiling, max(0, lifetime) - initialAge))
     }
 
-    func fresh(_ now: Date) -> Bool { storable && !validate && received <= now && now < expiry }
+    func expired(_ now: Date) -> Bool { discardAfter.map { now >= $0 } ?? false }
+
+    func fresh(_ now: Date) -> Bool { storable && !validate && received <= now && now < expiry && !expired(now) }
 
     func stale(_ now: Date, disconnected: Bool) -> Bool {
-        guard storable, !validate, !mandatory, now >= received, now >= expiry else { return false }
+        guard storable, !validate, !mandatory, !expired(now), now >= received, now >= expiry else { return false }
         if let allowance = staleAllowance { return allowance > 0 && now.timeIntervalSince(expiry) <= allowance }
         return disconnected
     }

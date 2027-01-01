@@ -55,10 +55,23 @@ struct CollectionCatalog {
                 }
             }
         }
-        covers = games.compactMapValues { collection.manifest.request(for: $0) }
+        covers = CoverRequest.catalog(for: collection)
         self.games = games
         self.soundtracks = soundtracks
         self.tracks = tracks
+    }
+
+    // A game leading to a disc picker is not a track-list opening.
+    func trackRequest(for route: LibraryRoute) -> CoverRequest? {
+        switch route {
+        case .game(let id, let gameID) where id == collection.id:
+            guard case .tracks = gameDestination(gameID) else { return nil }
+            return covers[gameID]
+        case .soundtrack(let id, let disc) where id == collection.id:
+            guard let soundtrack = soundtracks[disc] else { return nil }
+            return covers[soundtrack.gameID]
+        default: return nil
+        }
     }
 
     func games(matching query: String) -> [PackManifest.Game] {
