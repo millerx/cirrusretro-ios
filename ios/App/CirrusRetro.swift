@@ -139,9 +139,18 @@ private struct LibraryLink<Label: View>: View {
         }
     }
 
+    private func canOpen(_ request: CoverRequest) -> Bool {
+        guard !request.synthetic else { return false }
+        switch request.provider {
+        case .libretro: return model.remoteArtwork
+        case .zophar:
+            guard let owner = request.ownerGeneration else { return false }
+            return owner == model.zopharGeneration
+        }
+    }
+
     var body: some View {
-        if let request = trackRequest, request.provider == .zophar, !request.synthetic,
-           let owner = request.ownerGeneration, owner == model.zopharGeneration {
+        if let request = trackRequest, canOpen(request) {
             Button {
                 if phase == .active, !model.busy, let version = model.artworkVersion {
                     path.append(TrackVisit(route: route, opening: TrackOpening(request, version: version)))

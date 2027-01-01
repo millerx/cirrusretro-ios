@@ -793,7 +793,7 @@ extension PackageTests {
         let mock = StudyTransport(bytes as Data, missingPath: first.path, mime: "image/jpeg")
         let service = ArtworkService(root: root.appendingPathComponent("cache"), transport: mock)
         await service.configure(1, packages: [cdn.collection.id: cdn], enabled: [.libretro], clear: false)
-        let miss = await service.cover(first, version: 1)
+        let miss = await service.cover(first, version: 1, opening: TrackOpening(first, version: 1))
         guard case .missing(.http(404), _) = miss else { return XCTFail("Expected cached CDN miss") }
 
         XCTAssertThrowsError(try store.install(pack("invalid-access-v3")))
@@ -871,7 +871,11 @@ extension PackageTests {
         XCTAssertTrue(before.isEmpty)
         let first = try XCTUnwrap(package.covers[direct.gameID])
         XCTAssertTrue(first.path.hasSuffix("/Single.png"))
-        let loaded = await service.cover(first, version: 1).image
+        let restored = await service.cover(first, version: 1)
+        XCTAssertNil(restored.image)
+        let prior = await mock.paths
+        XCTAssertTrue(prior.isEmpty)
+        let loaded = await service.cover(first, version: 1, opening: TrackOpening(first, version: 1)).image
         XCTAssertNotNil(loaded)
         let other = try XCTUnwrap(package.covers[picker.id])
         XCTAssertNotEqual(other, first)
@@ -879,7 +883,7 @@ extension PackageTests {
             let selected = try XCTUnwrap(package.soundtracks[disc.id])
             let request = try XCTUnwrap(package.covers[selected.gameID])
             XCTAssertEqual(request, other)
-            let image = await service.cover(request, version: 1).image
+            let image = await service.cover(request, version: 1, opening: TrackOpening(request, version: 1)).image
             XCTAssertNotNil(image)
         }
         let paths = await mock.paths
@@ -899,12 +903,12 @@ extension PackageTests {
         let service = ArtworkService(root: root, transport: mock, now: { now })
         await service.configure(1, keys: [first.key, other.key])
         for _ in 0..<2 {
-            guard case .missing(.http(404), let retry) = await service.cover(first, version: 1) else {
+            guard case .missing(.http(404), let retry) = await service.cover(first, version: 1, opening: TrackOpening(first, version: 1)) else {
                 return XCTFail("Expected an explanation for a missing cover")
             }
             XCTAssertEqual(retry, now.addingTimeInterval(27 * 86400))
         }
-        let loaded = await service.cover(other, version: 1)
+        let loaded = await service.cover(other, version: 1, opening: TrackOpening(other, version: 1))
         XCTAssertNotNil(loaded.image)
         let paths = await mock.paths
         XCTAssertEqual(paths, [first.path, other.path])
@@ -921,11 +925,11 @@ extension PackageTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let mock = StudyTransport(png)
         let loader = ArtworkService(root: root, transport: mock)
-        let disabled = await loader.cover(request, version: 0).image
+        let disabled = await loader.cover(request, version: 0, opening: TrackOpening(request, version: 0)).image
         XCTAssertNil(disabled)
         await loader.configure(1, keys: [request.key])
         for _ in 0..<2 {
-            let loaded = await loader.cover(request, version: 1).image
+            let loaded = await loader.cover(request, version: 1, opening: TrackOpening(request, version: 1)).image
             XCTAssertNotNil(loaded)
         }
         let calls = await mock.paths

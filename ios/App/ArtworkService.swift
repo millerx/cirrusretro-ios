@@ -163,7 +163,8 @@ actor ArtworkService {
         if denied.contains(request.provider) { return .missing(.denied) }
         guard allowed.contains(key) else { return .missing(.unavailable) }
         providerKeys[request.provider, default: []].insert(key)
-        if request.provider == .zophar, opening?.consume(request, version: version) != true {
+        // A restored or reappearing page is cache-only for both providers.
+        if opening?.consume(request, version: version) != true {
             if let hit = cache.lookup(key), let policy = hit.policy, policy.fresh(now()) {
                 return .loaded(hit.image, discardAfter: policy.discardAfter)
             }
