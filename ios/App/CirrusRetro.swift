@@ -205,7 +205,7 @@ private struct SoundtrackView: View {
     let showPlayback: () -> Void
     @State private var section = SoundtrackSection.music
     @Environment(\.scenePhase) private var phase
-    @State private var cover: (demand: CoverDemand, image: CGImage)?
+    @State private var cover: (demand: CoverDemand, result: CoverResult)?
 
     private struct CoverDemand: Equatable {
         let request: CoverRequest
@@ -214,8 +214,17 @@ private struct SoundtrackView: View {
 
     private var coverDemand: CoverDemand? {
         guard phase == .active, !model.busy, model.remoteArtwork, let version = model.artworkVersion,
-              let request = package.covers[soundtrack.gameID] else { return nil }
+              let request = package.covers[soundtrack.gameID], !request.synthetic else { return nil }
         return CoverDemand(request: request, version: version)
+    }
+
+    private func coverResult(for demand: CoverDemand?) -> CoverResult? {
+        guard let request = package.covers[soundtrack.gameID] else {
+            return .missing(package.games[soundtrack.gameID]?.cover == nil ? .unmapped : .localOnly)
+        }
+        guard !request.synthetic else { return .missing(.localOnly) }
+        guard let demand else { return .missing(.unavailable) }
+        return cover?.demand == demand ? cover?.result : nil
     }
 
     var body: some View {
@@ -231,7 +240,7 @@ private struct SoundtrackView: View {
                 NavigationLink {
                     ArtworkCredits(manifest: collection.manifest)
                 } label: {
-                    SoundtrackCover(name: soundtrack.gameTitle, image: cover?.demand == demand ? cover?.image : nil)
+                    SoundtrackCover(name: soundtrack.gameTitle, result: coverResult(for: demand))
                 }
             }
             if hasMusicSection {
@@ -263,10 +272,10 @@ private struct SoundtrackView: View {
         // sections must not trigger new cache reads or network requests.
         .task(id: demand) {
             cover = nil
-            guard let demand,
-                  let image = await model.artwork.cover(demand.request, version: demand.version),
-                  !Task.isCancelled else { return }
-            cover = (demand, image)
+            guard let demand else { return }
+            let result = await model.artwork.cover(demand.request, version: demand.version)
+            guard !Task.isCancelled else { return }
+            cover = (demand, result)
         }
         .onDisappear { cover = nil }
     }

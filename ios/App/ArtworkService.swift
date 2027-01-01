@@ -1,6 +1,23 @@
 import Foundation
 import CoreGraphics
 
+// Only fixed, local explanations reach the view. Never display server text,
+// URLs, cache identifiers or underlying network errors.
+enum CoverResult {
+    enum Issue: Equatable {
+        case unavailable, unmapped, localOnly, offline, connection, verification, response, image, noTransform
+        case http(Int), providerPaused, retryPaused
+    }
+
+    case loaded(CGImage)
+    case missing(Issue, retryAfter: Date? = nil)
+
+    var image: CGImage? {
+        if case .loaded(let image) = self { return image }
+        return nil
+    }
+}
+
 actor ArtworkService {
     private let transport: any ArtworkTransport
     private let now: @Sendable () -> Date
@@ -10,14 +27,20 @@ actor ArtworkService {
     private var allowed = Set<String>()
     private struct Flight {
         let id = UUID()
-        var waiters: [UUID: CheckedContinuation<CGImage?, Never>] = [:]
+        var waiters: [UUID: CheckedContinuation<CoverResult, Never>] = [:]
         var task: Task<Void, Never>?
     }
     private var flights: [String: Flight] = [:]
     private var queue = [CoverRequest]()
     private var running = 0
     private var cooldown = Date.distantPast
-    private var suppressed = [String: Date]()
+    // A local backoff can outlast the HTTP freshness of a 404. Only
+    // describe a previous response while its policy still allows reuse.
+    private struct Backoff {
+        let until: Date
+        var notFound: Range<Date>?
+    }
+    private var suppressed = [String: Backoff]()
 
     init(root: URL = URL.cachesDirectory.appendingPathComponent("PrivateArtwork"),
          transport: any ArtworkTransport = DirectArtworkTransport(),
@@ -46,11 +69,11 @@ actor ArtworkService {
         allowed = keys
         for flight in flights.values {
             flight.task?.cancel()
-            for waiter in flight.waiters.values { waiter.resume(returning: nil) }
+            for waiter in flight.waiters.values { waiter.resume(returning: .missing(.unavailable)) }
         }
         flights.removeAll()
         queue.removeAll()
-        suppressed = suppressed.filter { keys.contains($0.key) && $0.value > now() }
+        suppressed = suppressed.filter { keys.contains($0.key) && $0.value.until > now() }
         if clear { return cache.clear() }
         cache.retain(keys)
         return true
@@ -67,9 +90,9 @@ actor ArtworkService {
         return result
     }
 
-    func cover(_ request: CoverRequest, version: UInt64) async -> CGImage? {
+    func cover(_ request: CoverRequest, version: UInt64) async -> CoverResult {
         let key = request.key, observer = UUID()
-        guard version == generation, allowed.contains(key), !Task.isCancelled else { return nil }
+        guard version == generation, allowed.contains(key), !Task.isCancelled else { return .missing(.unavailable) }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { waiter in
                 if flights[key] == nil {
@@ -85,7 +108,7 @@ actor ArtworkService {
     }
 
     private func cancel(_ key: String, _ observer: UUID) {
-        flights[key]?.waiters.removeValue(forKey: observer)?.resume(returning: nil)
+        flights[key]?.waiters.removeValue(forKey: observer)?.resume(returning: .missing(.unavailable))
         if flights[key]?.waiters.isEmpty == true {
             flights.removeValue(forKey: key)?.task?.cancel()
             queue.removeAll { $0.key == key }
@@ -108,16 +131,21 @@ actor ArtworkService {
         }
     }
 
-    private func load(_ request: CoverRequest) async -> CGImage? {
+    private func load(_ request: CoverRequest) async -> CoverResult {
         let key = request.key
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return .missing(.unavailable) }
         let old = cache.lookup(key)
-        if old?.policy?.fresh(now()) == true { return old?.image }
+        if let old, old.policy?.fresh(now()) == true { return .loaded(old.image) }
         let conditions = old?.policy?.conditions ?? [:]
-        var offline = false
+        var failure = CoverResult.Issue.connection
         for attempt in 0...1 {
             let sent = now()
-            guard !Task.isCancelled, sent >= cooldown, sent >= suppressed[key, default: .distantPast] else { return nil }
+            guard !Task.isCancelled else { return .missing(.unavailable) }
+            if let backoff = suppressed[key], sent < backoff.until {
+                let missing = backoff.notFound?.contains(sent) == true
+                return .missing(missing ? .http(404) : .retryPaused, retryAfter: max(cooldown, backoff.until))
+            }
+            guard sent >= cooldown else { return .missing(.providerPaused, retryAfter: cooldown) }
             do {
                 let response = try await transport.fetch(request, conditions: conditions)
                 try Task.checkCancellation()
@@ -131,50 +159,67 @@ actor ArtworkService {
                     try response.checkImage()
                     // All stored renditions are transformed. Do not process
                     // a no-transform response, even when already small.
-                    guard !policy.noTransform else { cache.remove(key); return nil }
-                    let result = try ArtworkImage.decode(response.bytes, kind: .cover)
+                    guard !policy.noTransform else { cache.remove(key); return .missing(.noTransform) }
+                    guard let result = try? ArtworkImage.decode(response.bytes, kind: .cover) else {
+                        return pauseRetries(key, .image)
+                    }
                     try Task.checkCancellation()
                     cache.save(key, image: result, policy: policy)
-                    return result
+                    return .loaded(result)
                 case 304:
                     if !policy.storable { cache.remove(key) }
                     guard !policy.noTransform, let old, old.policy?.matches304(headers) == true,
                           response.bytes.isEmpty else { throw ArtworkFailure.invalid }
                     cache.save(key, image: old.image, policy: policy)
-                    return old.image
+                    return .loaded(old.image)
                 case 401, 403, 407, 451:
                     cache.remove(key)
                     cooldown = max(cooldown, received.addingTimeInterval(max(900, wait)))
-                    return nil
+                    return .missing(.http(response.status), retryAfter: cooldown)
                 case 429, 503:
                     cooldown = max(cooldown, received.addingTimeInterval(max(900, wait)))
-                    if response.status == 503, old?.policy?.stale(received, disconnected: false) == true { return old?.image }
-                    return nil
+                    if response.status == 503, let old, old.policy?.stale(received, disconnected: false) == true {
+                        return .loaded(old.image)
+                    }
+                    return .missing(.http(response.status), retryAfter: cooldown)
                 case 408, 500, 502, 504:
-                    if wait > 2 { suppressed[key] = received.addingTimeInterval(max(900, wait)) }
+                    if wait > 2 { suppressed[key] = Backoff(until: received.addingTimeInterval(max(900, wait))) }
+                    failure = .http(response.status)
                     throw ArtworkFailure.transient
                 default:
                     // Denials, removals, redirects and challenges cannot
                     // resurrect an old image after a subsequent network loss.
                     cache.remove(key)
-                    let until = received.addingTimeInterval(max(900, wait))
-                    suppressed[key] = policy.fresh(received) ? max(until, policy.expiry) : until
-                    return nil
+                    let expiry = policy.fresh(received) ? policy.expiry : nil
+                    let until = max(received.addingTimeInterval(max(900, wait)), expiry ?? .distantPast)
+                    let notFound = response.status == 404 ? expiry.map { received..<$0 } : nil
+                    suppressed[key] = Backoff(until: until, notFound: notFound)
+                    return .missing(.http(response.status), retryAfter: until)
                 }
-            } catch is CancellationError { return nil }
-            catch ArtworkFailure.offline { offline = true; break }
+            } catch is CancellationError { return .missing(.unavailable) }
+            catch ArtworkFailure.offline { failure = .offline; break }
             catch ArtworkFailure.transient {
-                if attempt == 0 && suppressed[key, default: .distantPast] <= now() {
-                    do { try await pause() } catch { return nil }
+                if attempt == 0 && (suppressed[key]?.until ?? .distantPast) <= now() {
+                    do { try await pause() } catch { return .missing(.unavailable) }
+                    failure = .connection
                     continue
                 }
             } catch {
-                if !Task.isCancelled { suppressed[key] = now().addingTimeInterval(900) }
-                return nil
+                if case ArtworkFailure.blocked = error { return pauseRetries(key, .verification) }
+                return pauseRetries(key, .response)
             }
         }
-        guard !Task.isCancelled else { return nil }
-        if !offline { suppressed[key] = max(suppressed[key, default: .distantPast], now().addingTimeInterval(900)) }
-        return old?.policy?.stale(now(), disconnected: offline) == true ? old?.image : nil
+        guard !Task.isCancelled else { return .missing(.unavailable) }
+        let offline = failure == .offline
+        let fallback = offline ? CoverResult.missing(.offline) : pauseRetries(key, failure)
+        if let old, old.policy?.stale(now(), disconnected: offline) == true { return .loaded(old.image) }
+        return fallback
+    }
+
+    private func pauseRetries(_ key: String, _ issue: CoverResult.Issue) -> CoverResult {
+        guard !Task.isCancelled else { return .missing(.unavailable) }
+        let until = max(suppressed[key]?.until ?? .distantPast, now().addingTimeInterval(900))
+        suppressed[key] = Backoff(until: until)
+        return .missing(issue, retryAfter: until)
     }
 }

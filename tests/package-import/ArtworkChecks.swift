@@ -119,12 +119,12 @@ private actor Mock: ArtworkTransport {
         check(!weak.matches304(["etag":"abc"]))
         let mock = Mock()
         let service = ArtworkService(root: root, transport: mock, now: { clock.now() }, pause: { clock.add(2) })
-        func get() async -> CGImage? { await service.cover(request, version: 1) }
+        func get() async -> CGImage? { await service.cover(request, version: 1).image }
         check(await get() == nil)
         await service.configure(1, keys: [request.key])
         await mock.send(.success(ok))
-        async let one = service.cover(request, version: 1)
-        async let two = service.cover(request, version: 1)
+        async let one = service.cover(request, version: 1).image
+        async let two = service.cover(request, version: 1).image
         let pair = await (one,two)
         check(pair.0 != nil && pair.1 != nil)
         clock.add(30*86400-1)
@@ -153,20 +153,20 @@ private actor Mock: ArtworkTransport {
         let requests = (0..<8).map { CoverRequest(manifest.box_art!, name: "Sample\($0).png", console: "nes")! }
         await service.configure(2, keys: Set(requests.map(\.key)), clear: true)
         await mock.send(.success(.init(status:429,headers:["retry-after":"1800"])))
-        check(await service.cover(requests[0],version:2) == nil)
+        check(await service.cover(requests[0],version:2).image == nil)
         clock.add(901)
-        check(await service.cover(requests[1],version:2) == nil)
+        check(await service.cover(requests[1],version:2).image == nil)
         clock.add(900)
         for _ in requests { await mock.send(.success(ok)) }
         await withTaskGroup(of: Void.self) { group in
             for req in requests {
-                group.addTask { check(await service.cover(req,version:2) != nil) }
+                group.addTask { check(await service.cover(req,version:2).image != nil) }
             }
         }
         check(await mock.peak == 3)
         await service.configure(3, keys: [request.key], clear: true)
         await mock.send(.success(ok))
-        let cancelled = Task { await service.cover(request,version:3) }
+        let cancelled = Task { await service.cover(request,version:3).image }
         try await Task.sleep(for: .milliseconds(5))
         cancelled.cancel()
         check(await cancelled.value == nil)
@@ -177,7 +177,7 @@ private actor Mock: ArtworkTransport {
         let rules = Mock()
         let test = ArtworkService(root: root, transport: rules, now: { clock.now() }, pause: { clock.add(2) })
         await test.configure(1, keys: Set(requests.map(\.key)))
-        func demand(_ i: Int = 0) async -> CGImage? { await test.cover(requests[i], version: 1) }
+        func demand(_ i: Int = 0) async -> CGImage? { await test.cover(requests[i], version: 1).image }
         for directive in ["no-store", "no-cache", "must-revalidate", "stale-if-error=60"] {
             var headers = ok.headers
             headers["cache-control"] = directive
@@ -197,6 +197,39 @@ private actor Mock: ArtworkTransport {
             if status != 302 { check(await demand(1) == nil) }
             clock.add(1001)
         }
+        // A CDN can cache a 404 for weeks even when the filename is
+        // present in its directory. Block that key only, with no polling.
+        let miss = ArtworkResponse(status: 404, headers: [
+            "cache-control":"max-age=2678400", "age":"345600", "content-type":"text/html"
+        ])
+        let deadline = clock.now().addingTimeInterval(2678400 - 345600)
+        let initialCalls = await rules.calls.count
+        await rules.send(.success(miss), .success(ok), .success(ok))
+        func expectMissing(_ version: UInt64, _ index: Int, _ issue: CoverResult.Issue, _ until: Date?) async {
+            let result = await test.cover(requests[index], version: version)
+            guard case .missing(let actual, let retry) = result else { preconditionFailure("Expected a placeholder") }
+            check(actual == issue && retry == until)
+        }
+        await expectMissing(1, 2, .http(404), deadline)
+        await test.configure(2, keys: Set(requests.map(\.key)), clear: true)
+        check(await test.cover(requests[3], version: 2).image != nil)
+        clock.add(2678400 - 345600 - 1)
+        await expectMissing(2, 2, .http(404), deadline)
+        check(await rules.calls.count == initialCalls + 2)
+        clock.add(1)
+        check(await test.cover(requests[2], version: 2).image != nil)
+        check(await rules.calls.count == initialCalls + 3)
+
+        await rules.send(.success(.init(status:404, headers:["cache-control":"no-store, max-age=86400"])),
+                         .failure(.offline), .failure(.blocked),
+                         .success(.init(status:200, headers:ok.headers, bytes:Data([1]))))
+        let limited = clock.now().addingTimeInterval(900)
+        await expectMissing(2, 4, .http(404), limited)
+        await expectMissing(2, 4, .retryPaused, limited)
+        await expectMissing(2, 5, .offline, nil)
+        await expectMissing(2, 6, .verification, limited)
+        await expectMissing(2, 7, .image, limited)
+
         var oversize = ArtworkHTTP()
         let start = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"
         check(try oversize.receive(Data(start.utf8) + Data(count: 4 << 20)) == nil)

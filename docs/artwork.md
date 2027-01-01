@@ -11,6 +11,12 @@ Based on Player 0.5.10, commit `475cb53a76f1eb594962c5d53fd43fe37f301565`. [Buil
 - Apple deprecates Secure Transport. We use it for OS TLS 1.2 over the already checked descriptor since Network.framework's proxy preference permits fallback. Reject trust failures and disable network certificate fetches. Revisit if Apple removes support. No third-party library or new cryptographic implementation. Retain the existing export setting on the [OS-supplied encryption basis](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations). Review before sharing.
 - A private, backup-excluded Caches directory holds only re-encoded thumbnails and [HTTP reuse metadata](https://www.rfc-editor.org/rfc/rfc9111.html#section-4), keyed by policy and canonical URL digest. No backup, sharing, export, zoom or gallery. Cache eviction uses disk allocation and decoded row bytes. Clearing the cache leaves the embedded originals and music intact. The actor owns observers, retries and cache state. A separate serial decoder serves both import and display. No callbacks touch the audio graph.
 
+## Missing covers
+
+A filename listed in a package and the provider index can still return HTTP 404. The track page shows a local explanation for missing mappings, offline references, network and validation failures, and provider responses. A retry time indicates when reopening the page can request the image again. There is no scheduled download or guarantee of availability then.
+
+A cacheable 404 suppresses that URL in memory for its remaining freshness or the minimum retry delay, whichever is longer. Only describe the earlier 404 while fresh. Clearing downloaded images does not reset retry limits or change the provider’s cache. Other games remain eligible unless the provider requires a wider pause. Never guess another filename, change the canonical encoding, add a cache-busting query or switch hosts.
+
 ## Verification
 
 Build the existing native core with `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build`. On macOS run the following offline.
@@ -20,7 +26,7 @@ scripts/check-package-import
 scripts/check-artwork ../cirrusretro-builder/resources/artwork/consoles/*/artwork/*
 ```
 
-The package probe passed legacy profiles, recovery, malformed artwork, identical repair, direct and chained upgrades, and the 20,834-row scale case. The public upgrades retained 16 native rows and 12 listening positions. The fake clock and mock transport exercised freshness, revalidation, cache limits, denial handling, cancellation, concurrency and retry. No live provider probes. Release-optimized arm64 Mac tests with Swift 6.4.2 measured the following per-process RSS with each original, including the truncation rejection test. Device memory may differ.
+The package probe passed legacy profiles, recovery, malformed artwork, identical repair, direct and chained upgrades, and the 20,834-row scale case. The public upgrades retained 16 native rows and 12 listening positions. The fake clock and mock transport exercised freshness, revalidation, cache limits, denial handling, cancellation, concurrency and retry. Automated tests make no live provider requests. Release-optimized arm64 Mac tests with Swift 6.4.2 measured the following per-process RSS with each original, including the truncation rejection test. Device memory may differ.
 
 | Photo | Thumbnail | Decoded bytes | Peak RSS bytes |
 | --- | --- | ---: | ---: |

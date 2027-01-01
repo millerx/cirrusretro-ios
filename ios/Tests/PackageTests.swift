@@ -715,9 +715,16 @@ final class PackageTests: XCTestCase {
 private actor StudyTransport: ArtworkTransport {
     let png: Data
     var paths = [String]()
-    init(_ png: Data) { self.png = png }
+    let missingPath: String?
+    init(_ png: Data, missingPath: String? = nil) {
+        self.png = png
+        self.missingPath = missingPath
+    }
     func fetch(_ request: CoverRequest, conditions: ArtworkHeaders) async throws -> ArtworkResponse {
         paths.append(request.path)
+        if request.path == missingPath {
+            return ArtworkResponse(status: 404, headers: ["cache-control":"max-age=2678400", "age":"345600"])
+        }
         return ArtworkResponse(status: 200, headers: ["content-type": "image/png", "cache-control": "max-age=3600"], bytes: png)
     }
 }
@@ -801,7 +808,7 @@ extension PackageTests {
         XCTAssertTrue(before.isEmpty)
         let first = try XCTUnwrap(package.covers[direct.gameID])
         XCTAssertTrue(first.path.hasSuffix("/Single.png"))
-        let loaded = await service.cover(first, version: 1)
+        let loaded = await service.cover(first, version: 1).image
         XCTAssertNotNil(loaded)
         let other = try XCTUnwrap(package.covers[picker.id])
         XCTAssertNotEqual(other, first)
@@ -809,9 +816,33 @@ extension PackageTests {
             let selected = try XCTUnwrap(package.soundtracks[disc.id])
             let request = try XCTUnwrap(package.covers[selected.gameID])
             XCTAssertEqual(request, other)
-            let image = await service.cover(request, version: 1)
+            let image = await service.cover(request, version: 1).image
             XCTAssertNotNil(image)
         }
+        let paths = await mock.paths
+        XCTAssertEqual(paths, [first.path, other.path])
+    }
+
+    func testMissingCoverReportsRemainingFreshnessAndDoesNotBlockOtherGames() async throws {
+        let payload = try members("libretro-v3")
+        let manifest = try PackManifest.decode(XCTUnwrap(payload["manifest.json"]))
+        let first = try XCTUnwrap(manifest.request(for: manifest.games[0]))
+        let art = try XCTUnwrap(manifest.box_art)
+        let other = try XCTUnwrap(CoverRequest(art, name: "Other.png", console: "nes"))
+        let mock = StudyTransport(try XCTUnwrap(payload["artwork/console.png"]), missingPath: first.path)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let now = Date()
+        let service = ArtworkService(root: root, transport: mock, now: { now })
+        await service.configure(1, keys: [first.key, other.key])
+        for _ in 0..<2 {
+            guard case .missing(.http(404), let retry) = await service.cover(first, version: 1) else {
+                return XCTFail("Expected an explanation for a missing cover")
+            }
+            XCTAssertEqual(retry, now.addingTimeInterval(27 * 86400))
+        }
+        let loaded = await service.cover(other, version: 1)
+        XCTAssertNotNil(loaded.image)
         let paths = await mock.paths
         XCTAssertEqual(paths, [first.path, other.path])
     }
@@ -827,11 +858,11 @@ extension PackageTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let mock = StudyTransport(png)
         let loader = ArtworkService(root: root, transport: mock)
-        let disabled = await loader.cover(request, version: 0)
+        let disabled = await loader.cover(request, version: 0).image
         XCTAssertNil(disabled)
         await loader.configure(1, keys: [request.key])
         for _ in 0..<2 {
-            let loaded = await loader.cover(request, version: 1)
+            let loaded = await loader.cover(request, version: 1).image
             XCTAssertNotNil(loaded)
         }
         let calls = await mock.paths

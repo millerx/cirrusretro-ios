@@ -62,16 +62,47 @@ struct ConsoleThumbnail: View {
 
 struct SoundtrackCover: View {
     let name: String
-    let image: CGImage?
+    let result: CoverResult?
+
+    private func reason(_ issue: CoverResult.Issue) -> String {
+        switch issue {
+        case .unavailable: return "Box art unavailable."
+        case .unmapped: return "No cover listed for this game."
+        case .localOnly: return "This collection uses offline references."
+        case .offline: return "Offline. No usable cached cover."
+        case .connection: return "Couldn’t reach Libretro."
+        case .verification: return "Couldn’t verify a safe connection to Libretro."
+        case .response: return "Unexpected response from Libretro."
+        case .image: return "The cover failed image validation."
+        case .noTransform: return "Libretro doesn’t allow resizing this image."
+        case .http(404): return "Cover not found at Libretro (404)."
+        case .http(let status): return "Libretro returned HTTP \(status)."
+        case .providerPaused: return "Libretro requests paused."
+        case .retryPaused: return "Cover requests paused for this game."
+        }
+    }
 
     var body: some View {
         HStack(spacing: 16) {
-            Thumbnail(image: image, label: "Box art for \(name) from Libretro Thumbnails", symbol: "gamecontroller")
+            Thumbnail(image: result?.image, label: "Box art for \(name) from Libretro Thumbnails", symbol: "gamecontroller")
                 .frame(width: 104, height: 132)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: name).font(.headline)
+                if let result {
+                    if case .missing(let issue, let retry) = result {
+                        Text(verbatim: reason(issue)).font(.subheadline)
+                        if let retry {
+                            let minute = Date(timeIntervalSince1970: ceil(retry.timeIntervalSince1970 / 60) * 60)
+                            Text("Reopen after \(minute.formatted(date: .abbreviated, time: .shortened)).")
+                                .font(.footnote)
+                        }
+                    }
+                } else {
+                    Text("Loading cover…").font(.subheadline)
+                }
                 Text("Artwork credits").font(.subheadline).foregroundStyle(.secondary)
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
