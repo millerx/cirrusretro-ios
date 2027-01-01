@@ -5,14 +5,22 @@ import ImageIO
 // send metadata (including compressed ICC profiles or EXIF) to ImageIO.
 enum ArtworkImage {
     enum Kind { case png, jpeg, cover, remoteJPEG, cached }
-    static let invalid = PlayerFailure("Invalid or oversized artwork")
+    // These descriptions contain only local labels and bounded integers.
+    // No source text, image bytes or metadata survive in a rejection.
+    struct Rejection: LocalizedError, Equatable {
+        let detail: String
+        fileprivate init(_ detail: String) { self.detail = detail }
+        var errorDescription: String? { "Invalid or oversized artwork. " + detail }
+    }
+
+    static let invalid = Rejection("Invalid image data.")
     private static let decoder = DispatchQueue(label: "CirrusRetro.images", qos: .utility)
 
     static func decode(_ bytes: Data, kind: Kind) throws -> CGImage {
         try decoder.sync {
             try autoreleasepool {
                 let game = kind == .cover || kind == .remoteJPEG || kind == .cached
-                guard bytes.count <= (game ? 4 : 12) << 20 else { throw invalid }
+                guard bytes.count <= (game ? 4 : 12) << 20 else { throw Rejection("Encoded size limit exceeded.") }
                 let clean = try bytes.withUnsafeBytes { raw in
                     let b = raw.bindMemory(to: UInt8.self)
                     if kind == .jpeg || kind == .remoteJPEG { return try jpeg(b, game: game) }
@@ -20,7 +28,7 @@ enum ArtworkImage {
                 }
                 guard let source = CGImageSourceCreateWithData(clean as CFData, nil),
                       CGImageSourceGetCount(source) == 1,
-                      CGImageSourceGetStatus(source) == .statusComplete else { throw invalid }
+                      CGImageSourceGetStatus(source) == .statusComplete else { throw Rejection("ImageIO rejected the image source.") }
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceShouldCacheImmediately: true,
@@ -28,7 +36,7 @@ enum ArtworkImage {
                 ]
                 guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
                       CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-                      max(image.width, image.height) <= (game ? 512 : 384) else { throw invalid }
+                      max(image.width, image.height) <= (game ? 512 : 384) else { throw Rejection("ImageIO thumbnail decode failed.") }
                 return image
             }
         }
@@ -46,12 +54,12 @@ enum ArtworkImage {
 
     private static func dimensions(_ w: Int, _ h: Int, game: Bool = false) throws {
         guard w > 0, h > 0, max(w, h) <= (game ? 3072 : 6000),
-              w * h <= (game ? 8_000_000 : 17_000_000) else { throw invalid }
+              w * h <= (game ? 8_000_000 : 17_000_000) else { throw Rejection("Invalid dimensions or pixel count (\(w) × \(h)).") }
     }
 
     private static func png(_ b: Bytes, game: Bool, cached: Bool) throws -> Data {
         func int(_ p: Int) -> Int { (0..<4).reduce(0) { ($0 << 8) | Int(b[p+$1]) } }
-        guard b.starts(with: [137,80,78,71,13,10,26,10]) else { throw invalid }
+        guard b.starts(with: [137,80,78,71,13,10,26,10]) else { throw Rejection("PNG signature missing.") }
         var result = Data(b.prefix(8))
         var p = 8, w = 0, h = 0, depth = 0, color = 0, palette = 0
         var interlaced = false
@@ -180,19 +188,19 @@ enum ArtworkImage {
     private struct Huffman {
         var first = [Int](), limit = [Int](), symbols = [UInt8]()
         init(_ b: Bytes, _ p: inout Int, _ end: Int) throws {
-            guard p + 16 <= end else { throw invalid }
+            guard p + 16 <= end else { throw Rejection("Truncated JPEG Huffman table.") }
             var code = 0, count = 0
             for i in 0..<16 {
                 first.append(code - count)
                 let n = Int(b[p+i])
                 count += n
                 code += n
-                guard code < 2 << i else { throw invalid }
+                guard code < 2 << i else { throw Rejection("Invalid JPEG Huffman code lengths.") }
                 limit.append(code)
                 code *= 2
             }
             p += 16
-            guard (1...256).contains(count), p + count <= end else { throw invalid }
+            guard (1...256).contains(count), p + count <= end else { throw Rejection("Invalid JPEG Huffman symbol count.") }
             symbols = Array(b[p..<p+count])
             p += count
         }
@@ -200,49 +208,53 @@ enum ArtworkImage {
 
     private static func jpeg(_ b: Bytes, game: Bool) throws -> Data {
         func word(_ p: Int) -> Int { Int(b[p]) * 256 + Int(b[p+1]) }
-        guard b.count > 4, word(0) == 0xffd8 else { throw invalid }
+        guard b.count > 4, word(0) == 0xffd8 else { throw Rejection("JPEG start marker missing.") }
         var clean = Data(b.prefix(2))
         var p = 2, rows = 0, cols = 0, restart = 0, metadata = 0
         var frame = [Int:(blocks: Int, quant: Int)]()
         var tables = [Int:Huffman](), quant = Set<Int>()
         for _ in 0..<4096 {
             let start = p
-            guard p + 4 <= b.count, b[p] == 255 else { throw invalid }
+            guard p + 4 <= b.count, b[p] == 255 else { throw Rejection("Missing JPEG header marker at byte \(p).") }
             let marker = b[p+1], end = p + 2 + word(p+2)
             p += 4
-            guard p <= end, end <= b.count else { throw invalid }
+            guard p <= end, end <= b.count else { throw Rejection("Invalid JPEG segment length at byte \(start).") }
             switch marker {
-            case 0xe0...0xef:
+            case 0xe0...0xef, 0xfe:
+                // COM is opaque header metadata in remote JPEGs only. Use the
+                // checked segment length even if its payload looks like EOI.
+                guard marker != 0xfe || game else { throw Rejection("JPEG comments are not permitted in console photos.") }
                 metadata += end - p
-                guard !game || metadata <= 512 << 10 else { throw invalid }
+                guard !game || metadata <= 512 << 10 else { throw Rejection("JPEG metadata exceeds 512 KiB.") }
                 p = end
                 continue
             case 0xdb:
-                guard p < end else { throw invalid }
+                guard p < end else { throw Rejection("Empty JPEG quantization segment.") }
                 while p < end {
-                    guard p + 65 <= end, b[p] <= 3, !b[p+1..<p+65].contains(0) else { throw invalid }
+                    guard p + 65 <= end, b[p] <= 3, !b[p+1..<p+65].contains(0) else { throw Rejection("Invalid JPEG quantization table.") }
                     quant.insert(Int(b[p]))
                     p += 65
                 }
             case 0xc4:
-                guard p < end else { throw invalid }
+                guard p < end else { throw Rejection("Empty JPEG Huffman segment.") }
                 while p < end {
                     let id = Int(b[p])
-                    guard [0,1,16,17].contains(id) else { throw invalid }
+                    guard [0,1,16,17].contains(id) else { throw Rejection("Unsupported JPEG Huffman table ID \(id).") }
                     p += 1
                     tables[id] = try Huffman(b, &p, end)
                 }
             case 0xdd:
-                guard end == p + 2 else { throw invalid }
+                guard end == p + 2 else { throw Rejection("Invalid JPEG restart interval.") }
                 restart = word(p)
+            case 0xc2: throw Rejection("Progressive JPEG frame (FFC2).")
             case 0xc0:
-                guard frame.isEmpty, end == p + 15, b[p] == 8, b[p+5] == 3 else { throw invalid }
+                guard frame.isEmpty, end == p + 15, b[p] == 8, b[p+5] == 3 else { throw Rejection("Unsupported JPEG frame layout.") }
                 let h = word(p+1), w = word(p+3)
                 try dimensions(w, h, game: game)
                 var mx = 0, my = 0
                 for i in stride(from: p+6, to: end, by: 3) {
                     let id = Int(b[i]), x = Int(b[i+1] >> 4), y = Int(b[i+1] & 15)
-                    guard frame[id] == nil, (1...4).contains(x), (1...4).contains(y) else { throw invalid }
+                    guard frame[id] == nil, (1...4).contains(x), (1...4).contains(y) else { throw Rejection("Invalid JPEG component or sampling factor.") }
                     frame[id] = (x*y, Int(b[i+2]))
                     mx = max(x,mx)
                     my = max(y,my)
@@ -250,24 +262,24 @@ enum ArtworkImage {
                 cols = (w + mx*8-1) / (mx*8)
                 rows = (h + my*8-1) / (my*8)
             case 0xda:
-                guard end == p + 10, b[p] == 3, b[end-3..<end].elementsEqual([0,63,0]) else { throw invalid }
+                guard end == p + 10, b[p] == 3, b[end-3..<end].elementsEqual([0,63,0]) else { throw Rejection("Unsupported JPEG scan layout.") }
                 var blocks = [(Huffman,Huffman)]()
                 for i in stride(from: p+1, to: p+7, by: 2) {
                     let id = Int(b[i+1])
                     guard let component = frame.removeValue(forKey: Int(b[i])), quant.contains(component.quant),
-                          id <= 0x11, id & 15 <= 1, let dc = tables[id >> 4], let ac = tables[16 + (id & 15)] else { throw invalid }
+                          id <= 0x11, id & 15 <= 1, let dc = tables[id >> 4], let ac = tables[16 + (id & 15)] else { throw Rejection("Missing or invalid JPEG scan tables.") }
                     blocks += Array(repeating: (dc, ac), count: component.blocks)
                 }
-                guard blocks.count <= 10 else { throw invalid }
+                guard blocks.count <= 10 else { throw Rejection("JPEG block count exceeds the limit.") }
                 p = end
                 var remaining = 0, value = 0
                 func bit() throws -> Int {
                     if remaining == 0 {
-                        guard p < b.count else { throw invalid }
+                        guard p < b.count else { throw Rejection("Truncated JPEG entropy stream.") }
                         value = Int(b[p])
                         p += 1
                         if value == 255 {
-                            guard p < b.count, b[p] == 0 else { throw invalid }
+                            guard p < b.count, b[p] == 0 else { throw Rejection("Unexpected JPEG marker in entropy data at byte \(p-1).") }
                             p += 1
                         }
                         remaining = 8
@@ -281,11 +293,11 @@ enum ArtworkImage {
                         code = try code * 2 + bit()
                         if code < table.limit[i] { return Int(table.symbols[code-table.first[i]]) }
                     }
-                    throw invalid
+                    throw Rejection("Invalid JPEG Huffman code.")
                 }
                 func finish(_ marker: Int) throws {
-                    while remaining > 0 { guard try bit() == 1 else { throw invalid } }
-                    guard p + 2 <= b.count, word(p) == marker else { throw invalid }
+                    while remaining > 0 { guard try bit() == 1 else { throw Rejection("Invalid JPEG entropy padding.") } }
+                    guard p + 2 <= b.count, word(p) == marker else { throw Rejection("Expected JPEG marker \(String(format: "%04X", marker)) at byte \(p).") }
                     p += 2
                 }
                 for mcu in 0..<(cols * rows) {
@@ -294,7 +306,7 @@ enum ArtworkImage {
                     }
                     for (dc, ac) in blocks {
                         let size = try symbol(dc)
-                        guard size <= 11 else { throw invalid }
+                        guard size <= 11 else { throw Rejection("Invalid JPEG DC symbol.") }
                         for _ in 0..<size { _ = try bit() }
                         var k = 1
                         while k < 64 {
@@ -302,20 +314,20 @@ enum ArtworkImage {
                             if run == 0 { break }
                             let count = run & 15
                             k += 1 + (run >> 4)
-                            guard k <= 64, run == 240 || (1...10).contains(count) else { throw invalid }
+                            guard k <= 64, run == 240 || (1...10).contains(count) else { throw Rejection("Invalid JPEG AC run.") }
                             for _ in 0..<count { _ = try bit() }
                         }
                     }
                 }
                 try finish(0xffd9)
-                guard p == b.count else { throw invalid }
+                guard p == b.count else { throw Rejection("Trailing bytes after JPEG end marker (\(b.count-p)).") }
                 clean.append(contentsOf: b[start...])
                 return clean
-            default: throw invalid
+            default: throw Rejection("Unsupported JPEG marker \(String(format: "FF%02X", marker)) at byte \(start).")
             }
             clean.append(contentsOf: b[start..<end])
             p = end
         }
-        throw invalid
+        throw Rejection("Too many JPEG segments.")
     }
 }

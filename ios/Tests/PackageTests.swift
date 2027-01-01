@@ -1,5 +1,4 @@
 import Foundation
-import ImageIO
 import MediaPlayer
 import XCTest
 @testable import CirrusRetro
@@ -785,12 +784,12 @@ extension PackageTests {
         }
         let cdn = CollectionCatalog(try XCTUnwrap(store.contents().items.first))
         let first = try XCTUnwrap(cdn.covers["game-study"])
-        let png = try XCTUnwrap(members("libretro-v3")["artwork/console.png"])
-        let bytes = NSMutableData()
-        let target = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil))
-        CGImageDestinationAddImage(target, try ArtworkImage.decode(png, kind: .cover), nil)
-        XCTAssertTrue(CGImageDestinationFinalize(target))
-        let mock = StudyTransport(bytes as Data, missingPath: first.path, mime: "image/jpeg")
+        let study = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "comment-study", withExtension: "jpg",
+                                                           subdirectory: "Packages"))
+        let jpeg = try Data(contentsOf: study)
+        XCTAssertEqual(Recording.contentID(jpeg), "660cba62dcaede5225cb1719af5e955a6a98dc36e1b04c8d68fd3e9e6c345bbd")
+        XCTAssertThrowsError(try ArtworkImage.decode(jpeg, kind: .jpeg))
+        let mock = StudyTransport(jpeg, missingPath: first.path, mime: "image/jpeg")
         let service = ArtworkService(root: root.appendingPathComponent("cache"), transport: mock)
         await service.configure(1, packages: [cdn.collection.id: cdn], enabled: [.libretro], clear: false)
         let miss = await service.cover(first, version: 1, opening: TrackOpening(first, version: 1))
@@ -826,7 +825,9 @@ extension PackageTests {
         XCTAssertEqual(before, [first.path])
         let opening = TrackOpening(request, version: 4)
         let opened = await service.cover(request, version: 4, opening: opening)
-        XCTAssertNotNil(opened.image)
+        let thumb = try XCTUnwrap(opened.image)
+        XCTAssertEqual(thumb.height, 512)
+        XCTAssertEqual(thumb.width, 446, accuracy: 1)
         let cached = await service.cover(request, version: 4, opening: opening)
         XCTAssertNotNil(cached.image)
         let paths = await mock.paths
@@ -888,6 +889,30 @@ extension PackageTests {
         }
         let paths = await mock.paths
         XCTAssertEqual(paths, [first.path, other.path])
+    }
+
+    func testTrackOpenRetainsValidationFailureDuringLocalCooldown() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = try members("track-open-v3")
+        let manifest = try PackManifest.decode(XCTUnwrap(payload["manifest.json"]))
+        let request = try XCTUnwrap(manifest.request(for: manifest.games[0]))
+        let mock = StudyTransport(Data([0xff, 0xd8, 0xff, 0xe1, 0, 18]), mime: "image/jpeg")
+        let now = Date()
+        let service = ArtworkService(root: root, transport: mock, now: { now })
+        await service.configure(1, keys: [request.key])
+        let visit = TrackOpening(request, version: 1)
+        for opening in [visit, visit, TrackOpening(request, version: 1)] {
+            let result = await service.cover(request, version: 1, opening: opening)
+            guard case .missing(.image(let failure), let retry) = result else {
+                return XCTFail("Expected the same local JPEG diagnosis on every visit")
+            }
+            XCTAssertEqual(failure.detail, "Invalid JPEG segment length at byte 2.")
+            XCTAssertEqual(retry, now.addingTimeInterval(900))
+        }
+        let paths = await mock.paths
+        XCTAssertEqual(paths, [request.path])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(request.key).path))
     }
 
     func testMissingCoverReportsRemainingFreshnessAndDoesNotBlockOtherGames() async throws {

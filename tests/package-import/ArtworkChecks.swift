@@ -126,7 +126,8 @@ private extension ArtworkService {
             do {
                 _ = try invalid.receive(Data("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\(bad)\r\n\r\n".utf8))
                 preconditionFailure("Accepted invalid framing")
-            } catch ArtworkFailure.invalid {}
+            } catch ArtworkFailure.tooLarge { check(bad.hasPrefix("Content-Length: 4194305")) }
+            catch ArtworkFailure.invalid { check(!bad.hasPrefix("Content-Length: 4194305")) }
         }
         let clock = Clock(), date = clock.now()
         func policy(_ directive: String, age: String = "0") -> ArtworkPolicy {
@@ -287,7 +288,14 @@ private extension ArtworkService {
         await expectMissing(2, 4, .retryPaused, limited)
         await expectMissing(2, 5, .offline, nil)
         await expectMissing(2, 6, .verification, limited)
-        await expectMissing(2, 7, .image, limited)
+        guard case .missing(.image(let rejection), let deadline) = await test.visit(requests[7], version: 2) else {
+            preconditionFailure("Missing validation diagnosis")
+        }
+        check(rejection.detail == "PNG signature missing." && deadline == limited)
+        let priorCalls = await rules.calls.count
+        await expectMissing(2, 7, .image(rejection), limited)
+        await expectMissing(2, 6, .verification, limited)
+        check(await rules.calls.count == priorCalls)
 
         var oversize = ArtworkHTTP(for: request)
         let start = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"
@@ -295,7 +303,7 @@ private extension ArtworkService {
         do {
             _ = try oversize.receive(Data([1]))
             preconditionFailure("Accepted oversized streamed response")
-        } catch ArtworkFailure.invalid {}
+        } catch ArtworkFailure.tooLarge {}
         let pixels = pair.0!.bytesPerRow * pair.0!.height
         let memory = ArtworkCache(root: root, memoryLimit: pixels * 2)
         memory.save("first", image: pair.0!)
@@ -324,6 +332,8 @@ private extension ArtworkService {
                             "Host: fi.zophar.net", "Connection: close", "Accept: image/jpeg",
                             "Accept-Encoding: identity", "", ""].joined(separator: "\r\n").utf8))
         check(CoverRequest(manifest.box_art!, name: "nes_a.jpg", console: "snes") == nil)
+        let study = try Data(contentsOf: fixtures.appendingPathComponent("comment-study.jpg"))
+        try checkCommentStudy(study)
         let source = try ArtworkImage.decode(png, kind: .cover)
         let bytes = NSMutableData()
         let dest = CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil)!
@@ -349,8 +359,15 @@ private extension ArtworkService {
         var bomb = Data([255,216])
         for _ in 0..<9 { bomb.append(metadata) }
         bomb.append(jpeg.dropFirst(2))
-        for bad in [png, progressive, wide, large, bomb, jpeg + jpeg, Data(jpeg.dropLast()), Data(count: (4 << 20)+1)] {
-            check((try? ArtworkImage.decode(bad, kind: .remoteJPEG)) == nil)
+        for (bad, expected) in [(png, "start marker"), (progressive, "Progressive"), (wide, "3073"), (large, "pixel count"),
+                                (bomb, "metadata"), (jpeg + jpeg, "Trailing"), (Data(jpeg.dropLast()), "FFD9"),
+                                (Data(count: (4 << 20)+1), "Encoded size")] {
+            do {
+                _ = try ArtworkImage.decode(bad, kind: .remoteJPEG)
+                preconditionFailure("Expected JPEG rejection")
+            } catch let error as ArtworkImage.Rejection {
+                check(error.detail.contains(expected))
+            }
         }
 
         let date = ArtworkPolicy.date("Sun, 06 Nov 1994 08:49:37 GMT")!
@@ -372,7 +389,8 @@ private extension ArtworkService {
                                      pause: { preconditionFailure("Unexpected retry") })
         let other = CoverRequest(manifest.box_art!, name: "nes_mock.jpg", console: "nes")!
         let ok = ArtworkResponse(status: 200, headers: ["content-type":"image/jpeg", "cache-control":"max-age=60",
-                                                        "etag":"\"one\""], bytes: jpeg)
+                                                        "etag":"\"one\""], bytes: study)
+        try await checkDiagnosis(request, other, cdn, ok)
         await service.configure(1, keys: [cdn.key])
         await mock.send(.success(.init(status: 404, headers: ["cache-control":"max-age=2000000"])))
         check(await service.visit(cdn, version: 1).image == nil)
@@ -432,5 +450,95 @@ private extension ArtworkService {
         let restarted = ArtworkCache(root: root, now: { clock.now() })
         check(restarted.lookup(other.key) == nil)
         print("Track-open grants, JPEG, negative cache isolation, hard expiry and provider denial passed")
+    }
+
+    static func checkCommentStudy(_ study: Data) throws {
+        check(Recording.contentID(study) == "660cba62dcaede5225cb1719af5e955a6a98dc36e1b04c8d68fd3e9e6c345bbd")
+        check(study[20..<24].elementsEqual([255, 254, 0, 59]))
+        check((try? ArtworkImage.decode(study, kind: .jpeg)) == nil)
+        let thumbnail = try ArtworkImage.decode(study, kind: .remoteJPEG)
+        check((445...447).contains(thumbnail.width) && thumbnail.height == 512)
+        let encoded = try ArtworkImage.encode(thumbnail)
+        let plain = Data(study.prefix(20)) + Data(study.dropFirst(81))
+        let control = try ArtworkImage.decode(Data(plain), kind: .remoteJPEG)
+        check(try ArtworkImage.encode(control) == encoded)
+        check(encoded.range(of: study[24..<81]) == nil)
+
+        // APP0 uses 14 bytes. With eight 65,533-byte comments exactly
+        // ten more payload bytes fit. Include a legal empty COM too.
+        let full = Data([255,254,255,255]) + Data(count: 65533)
+        var header = Data(study.prefix(20))
+        for _ in 0..<8 { header.append(full) }
+        header.append(contentsOf: [255,254,0,2,255,254,0,12])
+        header.append(Data(count: 10))
+        let tail = Data(study.dropFirst(81))
+        check(try ArtworkImage.decode(header + tail, kind: .remoteJPEG).height == 512)
+        let overBudget = header + Data([255,254,0,3,1]) + tail
+        let shortLength = Data(study.prefix(20)) + Data([255,254,0,1]) + tail
+        let truncated = Data(study.dropLast(50)) + Data([255,217])
+        let malformed: [Data] = [overBudget, shortLength, Data(study.prefix(80)), study + Data([0]), study + study, truncated]
+        for bad in malformed {
+            check((try? ArtworkImage.decode(bad, kind: .remoteJPEG)) == nil)
+        }
+        var excessive = Data(study.prefix(20))
+        for _ in 0..<4096 { excessive.append(contentsOf: [255,254,0,2]) }
+        check((try? ArtworkImage.decode(excessive + tail, kind: .remoteJPEG)) == nil)
+        print("Remote JPEG comment study, console exclusion and bounded stripping passed")
+    }
+
+    static func checkDiagnosis(_ request: CoverRequest, _ other: CoverRequest, _ cdn: CoverRequest,
+                               _ valid: ArtworkResponse) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let mock = Mock(), clock = Clock()
+        let service = ArtworkService(root: root, transport: mock, now: { clock.now() },
+                                     pause: { preconditionFailure("Unexpected retry") })
+        let keys: Set<String> = [request.key, other.key, cdn.key]
+        await service.configure(1, keys: keys)
+        var invalid = valid
+        invalid.bytes.append(0)
+        let retry = clock.now().addingTimeInterval(900)
+        await mock.send(.success(invalid))
+        let visit = TrackOpening(request, version: 1)
+        let first = await service.cover(request, version: 1, opening: visit)
+        guard case .missing(.image(let reason), let until) = first else { preconditionFailure("Expected local failure") }
+        check(reason.detail.contains("Trailing") && until == retry)
+        func expect(_ result: CoverResult, _ issue: CoverResult.Issue, _ deadline: Date) {
+            guard case .missing(let cause, let next) = result else { preconditionFailure("Expected cooldown") }
+            check(issue == cause && deadline == next)
+        }
+        clock.add(899)
+        expect(await service.cover(request, version: 1, opening: visit), .image(reason), retry)
+        expect(await service.visit(request, version: 1), .image(reason), retry)
+        await service.configure(2, keys: keys, clear: true)
+        expect(await service.visit(request, version: 2), .image(reason), retry)
+        check(await mock.calls.count == 1)
+        clock.add(1)
+        guard case .missing(.reopen, _) = await service.cover(request, version: 2) else {
+            preconditionFailure("Expiry triggered a download")
+        }
+        await mock.send(.success(valid))
+        check(await service.visit(request, version: 2).image != nil)
+        check(await mock.calls.count == 2)
+        for (failure, issue) in [(ArtworkFailure.tooLarge, CoverResult.Issue.tooLarge),
+                                 (.mediaType, .mediaType), (.blocked, .verification),
+                                 (.invalid, .response), (.transient, .connection)] {
+            let deadline = clock.now().addingTimeInterval(900)
+            await mock.send(.failure(failure))
+            expect(await service.visit(other, version: 2), issue, deadline)
+            expect(await service.cover(other, version: 2), issue, deadline)
+            clock.add(900)
+        }
+        for status in [429, 503] {
+            let deadline = clock.now().addingTimeInterval(1800)
+            await mock.send(.success(.init(status: status, headers: ["retry-after":"1800"])), .failure(.offline))
+            expect(await service.visit(other, version: 2), status == 429 ? .throttled : .providerPaused, deadline)
+            expect(await service.visit(request, version: 2), status == 429 ? .throttled : .providerPaused, deadline)
+            guard case .missing(.offline, _) = await service.visit(cdn, version: 2) else {
+                preconditionFailure("Cooldown crossed providers")
+            }
+            clock.add(1800)
+        }
+        print("Validation diagnostics, lifecycle, retry and provider pause checks passed")
     }
 }

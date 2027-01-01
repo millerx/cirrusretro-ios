@@ -23,9 +23,19 @@ Profiles fix DNS, verified peer, SNI, certificate name, Host, path, Accept and d
 
 Honor stricter HTTP rules first. With no explicit lifetime or restrictive directives, only Zophar may use 10% of a positive Date minus Last-Modified interval. Deduct response age, cap freshness at 30 days and validate on the next permitted opening when stale. A matching conditional 304 can renew a retained image. Offline or error reuse requires permission under the stored response policy. At 30 days from retrieval or successful validation, discard Zophar images and validators even offline. Local cleanup runs at expiry, on access, on activation and after relaunch. It never initiates downloads.
 
+## Remote JPEG compatibility and Builder handoff
+
+Build 29 inherited the console JPEG marker allowlist from the pinned handoff. Two owner-authorized diagnostic GETs reproduced the same rejection at a 57-byte JPEG comment following APP0. Both were HTTP 200 with JPEG media type, baseline SOF0 and a single complete scan ending at EOI. Both passed the existing entropy and thumbnail checks after metadata removal. No provider images, comment contents or private paths are retained.
+
+**Targeted amendment for Builder.** In the track-open section of \`docs/cirruspack-v3.md\` and Request and display in \`docs/artwork-player.md\`, permit COM (\`FF FE\`) before SOS for remote track-open images only. Require a two-byte segment length of at least two within the remaining stream. Count the segment against 4,096 and its payload against the combined 512 KiB APP and COM budget. Skip those bytes by length before ImageIO. Never interpret, log, cache or display comment contents. Preserve the exact scan, entropy, dimensions, transfer and EOI requirements. Keep the console marker list unchanged. No schema, binding, package revision or consent change is needed. This clarification is pending upstream at the pinned revision.
+
+The original CC0 [comment study](../ios/Tests/Packages/comment-study.jpg) recreates the frame size, 4:2:0 sampling, segment order and comment length with artificial pixels and opaque payload. Regenerate with \`python3 tests/package-import/make-comment-study.py\` using local cjpeg 3.1.1. No generator dependency ships. Its SHA-256 is \`660cba62dcaede5225cb1719af5e955a6a98dc36e1b04c8d68fd3e9e6c345bbd\`. The old validator rejected it. The corrected arm64 Mac probe produced 446 × 512 pixels, 917,504 decoded bytes and 15,335,424 bytes peak RSS. Tests check equivalence with the uncommented control, malformed lengths, aggregate and segment limits, truncation, multiple images and console rejection.
+
 ## Missing covers
 
 A filename listed in a package and the provider index can still return HTTP 404. The track page shows a local explanation for missing mappings, offline references, network and validation failures, and provider responses. A retry time indicates when reopening the page can request the image again. There is no scheduled download or guarantee of availability then.
+
+During a local cooldown the service keeps the original validation stage and cause in memory under the scoped key. Returning to an existing page or reopening it shows the same reason and deadline. An elapsed deadline never schedules a request. HTTP rate limiting and provider unavailability pause only the affected host. If response policy forbids reuse of a status, the app can still explain that a local retry delay followed an HTTP failure.
 
 A cacheable 404 suppresses that URL in memory for its remaining freshness or the minimum retry delay, whichever is longer. Only describe the earlier 404 while fresh. Clearing downloaded images does not reset retry limits or change the provider’s cache. Other games remain eligible unless the provider requires a wider pause. Never guess another filename, change the canonical encoding, add a cache-busting query or switch hosts.
 

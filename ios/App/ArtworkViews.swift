@@ -92,12 +92,15 @@ struct SoundtrackCover: View {
         case .connection: return "Couldn’t reach \(hostName)."
         case .verification: return "Couldn’t verify a safe connection to \(hostName)."
         case .response: return "Unexpected response from \(hostName)."
-        case .image: return "The cover failed image validation."
+        case .mediaType: return "Unexpected image type from \(hostName)."
+        case .tooLarge: return "The cover exceeds the 4 MiB download limit."
+        case .image: return "Failed image validation."
         case .noTransform: return "\(hostName) doesn’t allow resizing this image."
         case .http(404): return "Cover not found at \(hostName) (404)."
         case .http(let status): return "\(hostName) returned HTTP \(status)."
-        case .providerPaused: return "\(hostName) requests paused."
-        case .retryPaused: return "Cover requests paused for this game."
+        case .throttled: return "\(hostName) rate limit reached (429)."
+        case .providerPaused: return "\(hostName) temporarily unavailable (503)."
+        case .retryPaused: return "HTTP request failed. Waiting to retry."
         }
     }
 
@@ -110,9 +113,13 @@ struct SoundtrackCover: View {
                 if let result {
                     if case .missing(let issue, let retry) = result {
                         Text(verbatim: reason(issue)).font(.subheadline)
+                        if case .image(let rejection) = issue {
+                            Text(verbatim: rejection.detail).font(.caption).foregroundStyle(.secondary)
+                        }
                         if let retry {
                             let minute = Date(timeIntervalSince1970: ceil(retry.timeIntervalSince1970 / 60) * 60)
-                            Text("Reopen after \(minute.formatted(date: .abbreviated, time: .shortened)).")
+                            let format: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(minute) ? .omitted : .abbreviated
+                            Text("Retry available after \(minute.formatted(date: format, time: .shortened)).")
                                 .font(.footnote)
                         }
                     }

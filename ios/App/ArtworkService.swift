@@ -5,8 +5,9 @@ import CoreGraphics
 // URLs, cache identifiers or underlying network errors.
 enum CoverResult {
     enum Issue: Equatable {
-        case unavailable, unmapped, localOnly, offline, connection, verification, response, image, noTransform
-        case http(Int), providerPaused, retryPaused, denied, reopen
+        case unavailable, unmapped, localOnly, offline, connection, verification, response, noTransform
+        case image(ArtworkImage.Rejection), mediaType, tooLarge
+        case http(Int), throttled, providerPaused, retryPaused, denied, reopen
     }
 
     case loaded(CGImage, discardAfter: Date? = nil)
@@ -61,12 +62,17 @@ actor ArtworkService {
     private var cleanup: Task<Void, Never>?
     private var denied = Set<CoverProvider>()
     private var providerKeys = [CoverProvider: Set<String>]()
-    private var cooldowns = [CoverProvider: Date]()
+    private struct ProviderPause {
+        let issue: CoverResult.Issue
+        let until: Date
+    }
+    private var cooldowns = [CoverProvider: ProviderPause]()
     // A local backoff can outlast the HTTP freshness of a 404. Only
     // describe a previous response while its policy still allows reuse.
     private struct Backoff {
         let until: Date
-        var notFound: Range<Date>?
+        var reason: CoverResult.Issue = .retryPaused
+        var responseFreshness: Range<Date>?
     }
     private var suppressed = [String: Backoff]()
 
@@ -168,7 +174,7 @@ actor ArtworkService {
             if let hit = cache.lookup(key), let policy = hit.policy, policy.fresh(now()) {
                 return .loaded(hit.image, discardAfter: policy.discardAfter)
             }
-            return .missing(.reopen)
+            return restriction(for: request, at: now()) ?? .missing(.reopen)
         }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { waiter in
@@ -210,6 +216,20 @@ actor ArtworkService {
         }
     }
 
+    // Returning to the view and explicitly opening it again must give the
+    // same explanation. Keep local failures separate from HTTP reuse rules.
+    private func restriction(for request: CoverRequest, at date: Date) -> CoverResult? {
+        let providerPause = cooldowns[request.provider]
+        if let pause = suppressed[request.key], date < pause.until {
+            let issue = pause.responseFreshness?.contains(date) == false ? .retryPaused : pause.reason
+            return .missing(issue, retryAfter: max(providerPause?.until ?? .distantPast, pause.until))
+        }
+        if let pause = providerPause, date < pause.until {
+            return .missing(pause.issue, retryAfter: pause.until)
+        }
+        return nil
+    }
+
     private func load(_ request: CoverRequest) async -> CoverResult {
         let key = request.key
         guard !Task.isCancelled else { return .missing(.unavailable) }
@@ -223,12 +243,7 @@ actor ArtworkService {
         for attempt in 0..<attempts {
             let sent = now()
             guard !Task.isCancelled else { return .missing(.unavailable) }
-            let cooldown = cooldowns[provider] ?? .distantPast
-            if let backoff = suppressed[key], sent < backoff.until {
-                let missing = backoff.notFound?.contains(sent) == true
-                return .missing(missing ? .http(404) : .retryPaused, retryAfter: max(cooldown, backoff.until))
-            }
-            guard sent >= cooldown else { return .missing(.providerPaused, retryAfter: cooldown) }
+            if let blocked = restriction(for: request, at: sent) { return blocked }
             do {
                 let response = try await transport.fetch(request, conditions: conditions)
                 try Task.checkCancellation()
@@ -244,9 +259,7 @@ actor ArtworkService {
                     // All stored renditions are transformed. Do not process
                     // a no-transform response, even when already small.
                     guard !policy.noTransform else { cache.remove(key); return .missing(.noTransform) }
-                    guard let result = try? ArtworkImage.decode(response.bytes, kind: provider.policy.format.decoder) else {
-                        return pauseRetries(key, .image)
-                    }
+                    let result = try ArtworkImage.decode(response.bytes, kind: provider.policy.format.decoder)
                     try Task.checkCancellation()
                     cache.save(key, image: result, policy: policy)
                     if policy.discardAfter != nil { purgeExpired() }
@@ -265,11 +278,12 @@ actor ArtworkService {
                     stopProvider(provider, except: key)
                     return .missing(.http(response.status))
                 case 429, 503:
-                    let until = deferProvider(provider, until: received.addingTimeInterval(max(900, wait)))
+                    let issue: CoverResult.Issue = response.status == 429 ? .throttled : .providerPaused
+                    let until = deferProvider(provider, issue: issue, until: received.addingTimeInterval(max(900, wait)))
                     if response.status == 503, let old, old.policy?.stale(received, disconnected: false) == true {
                         return .loaded(old.image, discardAfter: old.policy?.discardAfter)
                     }
-                    return .missing(.http(response.status), retryAfter: until)
+                    return .missing(issue, retryAfter: until)
                 case 408, 500, 502, 504:
                     if wait > 2 { suppressed[key] = Backoff(until: received.addingTimeInterval(max(900, wait))) }
                     failure = .http(response.status)
@@ -280,11 +294,14 @@ actor ArtworkService {
                     cache.remove(key)
                     let expiry = policy.fresh(received) ? policy.expiry : nil
                     let until = max(received.addingTimeInterval(max(900, wait)), expiry ?? .distantPast)
-                    let notFound = response.status == 404 ? expiry.map { received..<$0 } : nil
-                    suppressed[key] = Backoff(until: until, notFound: notFound)
+                    let reason: CoverResult.Issue = expiry == nil ? .retryPaused : .http(response.status)
+                    suppressed[key] = Backoff(until: until, reason: reason, responseFreshness: expiry.map { received..<$0 })
                     return .missing(.http(response.status), retryAfter: until)
                 }
             } catch is CancellationError { return .missing(.unavailable) }
+            catch let rejection as ArtworkImage.Rejection { return pauseRetries(key, .image(rejection)) }
+            catch ArtworkFailure.mediaType { return pauseRetries(key, .mediaType) }
+            catch ArtworkFailure.tooLarge { return pauseRetries(key, .tooLarge) }
             catch ArtworkFailure.offline { failure = .offline; break }
             catch ArtworkFailure.transient {
                 if attempt + 1 < attempts && (suppressed[key]?.until ?? .distantPast) <= now() {
@@ -320,16 +337,19 @@ actor ArtworkService {
     }
 
     // Another transfer can extend the provider pause while fetch is suspended.
-    private func deferProvider(_ provider: CoverProvider, until date: Date) -> Date {
-        let until = max(cooldowns[provider] ?? .distantPast, date)
-        cooldowns[provider] = until
-        return until
+    private func deferProvider(_ provider: CoverProvider, issue: CoverResult.Issue, until date: Date) -> Date {
+        if let existing = cooldowns[provider], existing.until > date { return existing.until }
+        cooldowns[provider] = ProviderPause(issue: issue, until: date)
+        return date
     }
 
     private func pauseRetries(_ key: String, _ issue: CoverResult.Issue) -> CoverResult {
         guard !Task.isCancelled else { return .missing(.unavailable) }
         let until = max(suppressed[key]?.until ?? .distantPast, now().addingTimeInterval(900))
-        suppressed[key] = Backoff(until: until)
+        // A transient HTTP response is not itself a reusable cached error.
+        // Store only the local retry decision, never no-store headers or status.
+        if case .http = issue { suppressed[key] = Backoff(until: until) }
+        else { suppressed[key] = Backoff(until: until, reason: issue) }
         return .missing(issue, retryAfter: until)
     }
 }

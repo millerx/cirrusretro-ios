@@ -1,7 +1,7 @@
 import Foundation
 
 enum ArtworkFailure: Error {
-    case invalid, offline, transient, blocked
+    case invalid, offline, transient, blocked, mediaType, tooLarge
 }
 
 typealias ArtworkHeaders = [String: String]
@@ -12,9 +12,10 @@ struct ArtworkResponse {
     var bytes = Data()
 
     func checkImage(for provider: CoverProvider) throws {
-        guard status == 200, headers["content-type"]?.lowercased() == provider.policy.format.rawValue,
-              (headers["content-encoding"] ?? "identity").lowercased() == "identity",
-              !bytes.isEmpty, bytes.count <= 4 << 20, headers["content-range"] == nil,
+        guard headers["content-type"]?.lowercased() == provider.policy.format.rawValue else { throw ArtworkFailure.mediaType }
+        guard bytes.count <= ArtworkHTTP.limit else { throw ArtworkFailure.tooLarge }
+        guard status == 200, (headers["content-encoding"] ?? "identity").lowercased() == "identity",
+              !bytes.isEmpty, headers["content-range"] == nil,
               headers["content-length"].map({ Int($0) == bytes.count }) ?? true else {
             throw ArtworkFailure.invalid
         }
@@ -37,7 +38,7 @@ struct ArtworkHTTP {
     static let limit = 4 << 20
 
     mutating func receive(_ input: Data, eof: Bool = false) throws -> ArtworkResponse? {
-        guard input.count <= Self.limit + 65536 else { throw ArtworkFailure.invalid }
+        guard input.count <= Self.limit + 65536 else { throw ArtworkFailure.tooLarge }
         pending.append(input)
         if response == nil {
             guard let boundary = pending.range(of: Data([13,10,13,10])) else {
@@ -71,14 +72,16 @@ struct ArtworkHTTP {
                 chunked = true
             }
             if let value = headers["content-length"] {
-                guard value.allSatisfy(\.isNumber), let size = Int(value), (1...Self.limit).contains(size) else { throw ArtworkFailure.invalid }
+                guard value.allSatisfy(\.isNumber), let size = Int(value), size > 0 else { throw ArtworkFailure.invalid }
+                guard size <= Self.limit else { throw ArtworkFailure.tooLarge }
                 length = size
             }
-            guard headers["content-type"]?.lowercased() == provider.policy.format.rawValue,
-                  (headers["content-encoding"] ?? "identity").lowercased() == "identity" else { throw ArtworkFailure.invalid }
+            guard headers["content-type"]?.lowercased() == provider.policy.format.rawValue else { throw ArtworkFailure.mediaType }
+            guard (headers["content-encoding"] ?? "identity").lowercased() == "identity" else { throw ArtworkFailure.invalid }
         }
         if !chunked {
-            guard pending.count <= (length ?? Self.limit) else { throw ArtworkFailure.invalid }
+            guard pending.count <= Self.limit else { throw ArtworkFailure.tooLarge }
+            if let length, pending.count > length { throw ArtworkFailure.invalid }
             if pending.count == length || eof {
                 response?.bytes = pending
                 try response?.checkImage(for: provider)
@@ -96,7 +99,8 @@ struct ArtworkHTTP {
                 let digits = String(decoding: pending[..<line.lowerBound], as: UTF8.self)
                 framing += digits.utf8.count + 4
                 guard framing <= 65536, digits.count <= 16, digits.allSatisfy(\.isHexDigit),
-                      let count = Int(digits, radix: 16), count <= Self.limit - response!.bytes.count else { throw ArtworkFailure.invalid }
+                      let count = Int(digits, radix: 16) else { throw ArtworkFailure.invalid }
+                guard count <= Self.limit - response!.bytes.count else { throw ArtworkFailure.tooLarge }
                 chunk = count
                 pending.removeSubrange(..<line.upperBound)
             }
