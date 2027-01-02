@@ -595,7 +595,7 @@ private struct LibraryTitle: View {
     }
 }
 
-private struct CollectionView: View {
+struct CollectionView: View {
     @ObservedObject var model: PlayerModel
     let package: CollectionCatalog
     @Binding var path: NavigationPath
@@ -607,29 +607,77 @@ private struct CollectionView: View {
         let name = model.catalog.collectionDisplayName(for: collection.id)
         let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let games = package.games(matching: query)
+        let rowInset = CirrusStyle.Spacing.standard + CirrusStyle.Spacing.medium
         return List {
             if !filtering {
-                LabeledContent("Revision", value: String(collection.manifest.revision))
-            }
-            Section("Games") {
-                ForEach(games) { game in
-                    LibraryLink(model: model, path: $path, route: .game(collection: collection.id, id: game.id)) {
-                        LibraryTitle(title: game.title, subtitle: game.release_region)
-                    }
+                VStack(alignment: .leading, spacing: CirrusStyle.Spacing.small) {
+                    ConsoleArtwork(model: model, collection: collection, layout: .system)
+                    Text(verbatim: name)
+                        .font(CirrusStyle.brandTitle)
+                        .foregroundStyle(CirrusStyle.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
                 }
+                .libraryListRow(top: CirrusStyle.Spacing.small)
+            }
+            if games.isEmpty {
+                Text(filtering ? "No matching games" : "No games in this collection")
+                    .foregroundStyle(CirrusStyle.secondaryText)
+                    .libraryListRow(top: CirrusStyle.Spacing.small)
+            }
+            ForEach(games) { game in
+                LibraryLink(model: model, path: $path, route: .game(collection: collection.id, id: game.id)) {
+                    Text(verbatim: game.title)
+                        .font(.body)
+                        .foregroundStyle(CirrusStyle.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, CirrusStyle.Spacing.small)
+                        .frame(maxWidth: .infinity, minHeight: CirrusStyle.minimumTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: rowInset, bottom: 4, trailing: rowInset))
+                .listRowSeparator(.hidden)
+                .listRowBackground(
+                    Color.clear
+                        .modifier(CirrusGlassSurface())
+                        .padding(.horizontal, CirrusStyle.Spacing.standard)
+                        .padding(.vertical, 2)
+                        .accessibilityHidden(true)
+                )
             }
             if !filtering {
-                Button("Remove Collection", role: .destructive) { confirmingRemoval = true }
+                VStack(alignment: .leading, spacing: CirrusStyle.Spacing.small) {
+                    Text("Revision \(collection.manifest.revision)")
+                        .font(.subheadline)
+                        .foregroundStyle(CirrusStyle.secondaryText)
+                    Button(role: .destructive) {
+                        confirmingRemoval = true
+                    } label: {
+                        Text("Remove Collection")
+                            .frame(minHeight: CirrusStyle.minimumTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
                     .disabled(model.busy)
+                }
+                .libraryListRow(top: CirrusStyle.Spacing.medium)
             }
-            if let message = model.libraryMessage { Text(message) }
-        }
-        .overlay {
-            if filtering && games.isEmpty {
-                ContentUnavailableView("No matching games", systemImage: "magnifyingglass")
+            if let message = model.libraryMessage {
+                Text(message)
+                    .foregroundStyle(CirrusStyle.primaryText)
+                    .libraryListRow()
             }
         }
-        .navigationTitle(name)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(CirrusStyle.background.ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
+        .tint(CirrusStyle.accent)
+        .navigationTitle("Games")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(CirrusStyle.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
             if collection.manifest.console_image != nil || collection.manifest.box_art != nil {
                 ToolbarItem(placement: .primaryAction) {

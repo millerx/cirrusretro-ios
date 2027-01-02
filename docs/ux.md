@@ -1,6 +1,6 @@
 # CirrusRetro visual conventions
 
-M6A applies these conventions to the iPhone Library. The System, Game and Now Playing treatments below describe later phases.
+M6A applies these conventions to the iPhone Library. M6B extends them to System. The Game and Now Playing treatments describe later phases.
 
 ## Color and type
 
@@ -22,7 +22,7 @@ M6A applies these conventions to the iPhone Library. The System, Game and Now Pl
 | Screen | Treatment |
 | --- | --- |
 | Library | CirrusRetro branding above full-width console rows. Show the offline console photograph on the left and the full display name on the right. Keep import, search, Artwork settings and individual imports accessible. Revision and artwork credits remain in collection details. |
-| System | Fade the console photograph vertically into black, then show the system name, game search and a text-only game list. |
+| System | Use the embedded console photo at the top and fade its lower edge into black. Show the full system name as a VoiceOver heading below it. Use the violet controller glyph when local artwork is unavailable. Keep native game search and show distinct empty-collection and no-match messages. Use compact glass rows with wrapping game titles and 44-point minimum touch targets. System browsing uses only local console imagery. Game covers and cover requests are confined to opening tracks under the existing artwork settings. Keep direct opening for single-soundtrack games. |
 | Game | Use a fixed-height cover header with a centered crop, Music/Everything selection, a prominent **Play music** button and track rows with `Composer · Duration` metadata. |
 | Now Playing | Show cover art, track metadata, progress, transport, repeat and shuffle. |
 
@@ -35,6 +35,6 @@ scripts/capture-library /tmp/cirrus-library-m6a \
   "$HOME/Library/Mobile Documents/com~apple~CloudDocs/Cirrus Packs"
 ```
 
-The script tries compact iPhone models first, starting with iPhone SE (3rd generation), and uses an available iPhone on the selected runtime if those models are incompatible. Set `LIBRARY_SIM_DEVICE` and `LIBRARY_SIM_OS` to select a specific device type and runtime. The test renders the Library in a viewport at most 375 × 667 points, including on larger simulator models. The script exports default and Accessibility Extra Extra Extra Large screenshots from the test result to `screenshots/` and removes the temporary simulator. Review all three full console names and photos as you scroll. At accessibility sizes, check that row titles wrap, imagery leaves room for the names and the safe areas remain clear. Keep private pack captures local.
+The script tries compact iPhone models first, starting with iPhone SE (3rd generation), and uses an available iPhone on the selected runtime if those models are incompatible. Set `LIBRARY_SIM_DEVICE` and `LIBRARY_SIM_OS` to select a specific device type and runtime. The test renders Library and System in a viewport at most 375 × 667 points, including on larger simulator models. The script exports default and Accessibility Extra Extra Extra Large screenshots from the test result to `screenshots/` and removes the temporary simulator. The synthetic System captures cover the console-photo and fallback layouts, plus a long game title and an empty view at the largest text size. Review wrapping, the vertical fade, and the safe areas. Keep private pack captures local.
 
-The Library presentation workflow runs the same capture script with synthetic packs and publishes the screenshots for PR review.
+The existing Library presentation workflow runs the same capture script with synthetic packs and publishes both screens in the `library-simulator-screenshots` artifact for PR review.

@@ -73,12 +73,33 @@ struct CirrusArtworkFade: ViewModifier {
 }
 
 struct ConsoleArtwork: View {
+    enum Layout {
+        case library, system
+    }
+
     let model: PlayerModel
     let collection: InstalledCollection
+    var layout: Layout = .library
     @State private var image: CGImage?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        Group {
+            switch layout {
+            case .library: libraryArtwork
+            case .system: systemArtwork
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: collection.generation) {
+            image = nil
+            guard let photo = collection.manifest.console_image else { return }
+            let result = await model.artwork.console(model.consoleURL(collection), image: photo, generation: collection.generation)
+            if !Task.isCancelled { image = result }
+        }
+    }
+
+    private var libraryArtwork: some View {
         let compact = typeSize.isAccessibilitySize
         Color.clear
             .frame(width: compact ? 96 : 130, height: compact ? 46 : 108, alignment: .leading)
@@ -91,18 +112,30 @@ struct ConsoleArtwork: View {
                         .padding(.leading, compact ? 0 : CirrusStyle.Spacing.small)
                         .modifier(CirrusArtworkFade(startPoint: .leading, endPoint: .trailing))
                 } else {
-                    Image(systemName: "gamecontroller")
-                        .font(.system(size: compact ? 20 : 28, weight: .light))
-                        .foregroundStyle(CirrusStyle.violet)
+                    fallback(size: compact ? 20 : 28)
                 }
             }
-            .accessibilityHidden(true)
-            .task(id: collection.generation) {
-                image = nil
-                guard let photo = collection.manifest.console_image else { return }
-                let result = await model.artwork.console(model.consoleURL(collection), image: photo, generation: collection.generation)
-                if !Task.isCancelled { image = result }
+    }
+
+    private var systemArtwork: some View {
+        Color.clear
+            .frame(height: collection.manifest.console_image == nil ? 56 : 176)
+            .overlay {
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .modifier(CirrusArtworkFade(startPoint: .top, endPoint: .bottom))
+                } else {
+                    fallback(size: 36)
+                }
             }
+    }
+
+    private func fallback(size: CGFloat) -> some View {
+        Image(systemName: "gamecontroller")
+            .font(.system(size: size, weight: .light))
+            .foregroundStyle(CirrusStyle.violet)
     }
 }
 
