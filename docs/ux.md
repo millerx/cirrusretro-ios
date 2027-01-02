@@ -36,3 +36,5 @@ scripts/capture-library /tmp/cirrus-library-m6a \
 ```
 
 The default device is iPhone SE (3rd generation). Set `LIBRARY_SIM_DEVICE` and `LIBRARY_SIM_OS` to select another installed device type and runtime. The script exports default and Accessibility Extra Extra Extra Large screenshots from the test result to `screenshots/` and removes the temporary simulator. Review the standard capture for all three full console names and photos. In the accessibility capture, check the text wraps without clipping, imagery leaves room for the names and the safe areas remain clear. Keep private pack captures local.
+
+The Library presentation workflow runs the same capture script with synthetic packs and publishes the screenshots for PR review.
