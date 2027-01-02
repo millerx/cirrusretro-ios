@@ -708,8 +708,8 @@ struct GameTrackRow: View {
             .modifier(GameTrackSurface(isCurrent: current))
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(transport?.rawValue ?? "")
+        .accessibilityLabel(Text("Track \(number), \(track.title)"))
+        .accessibilityValue(Text(verbatim: [subtitle, transport?.rawValue].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 }

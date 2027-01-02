@@ -142,8 +142,17 @@ final class PresentationTests: XCTestCase {
         try await capture("Game-Disabled-Long-Title-Accessibility-5", in: window, size: .accessibility5) {
             gameTracks(package, longTitle, cover: nil)
         }
-        try await capture("Game-Tracks-Playing-Accessibility-5", in: window, size: .accessibility5, scrollToEnd: true) {
-            gameTracks(package, soundtrack, cover: loaded, player: player)
+        var music = soundtrack.music
+        let activeTrack = try XCTUnwrap(music.dropFirst(position.index).first)
+        music[position.index] = PackManifest.Track(
+            id: activeTrack.id, title: "Return to the Observatory at Dawn", file: activeTrack.file,
+            index: activeTrack.index, composer: activeTrack.composer,
+            duration_ms: activeTrack.duration_ms, fade_ms: activeTrack.fade_ms, sound_effect: activeTrack.sound_effect
+        )
+        let longTrackTitle = CollectionCatalog.Soundtrack(manifest: soundtrack.manifest, gameID: soundtrack.gameID,
+                                                          gameTitle: soundtrack.gameTitle, music: music)
+        try await capture("Game-Long-Track-Playing-Accessibility-5", in: window, size: .accessibility5, scrollToEnd: true) {
+            gameTracks(package, longTrackTitle, cover: loaded, player: player)
         }
 
         let reused = await service.cover(available, version: version, opening: opening)
@@ -153,10 +162,10 @@ final class PresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testGameTrackMetadataUsesKnownFieldsOnly() {
+    func testGameTrackMetadataUsesKnownFieldsOnly() throws {
         var track = PackManifest.Track(id: "track", title: "Track", file: "track.nsf", index: 1)
-        func metadata() -> String? {
-            GameTrackRow(track: track, number: 1, native: nil, transport: nil) {}.metadata
+        func metadata(native: PackageNES? = nil) -> String? {
+            GameTrackRow(track: track, number: 1, native: native, transport: nil) {}.metadata
         }
         XCTAssertNil(metadata())
         track.duration_ms = -1
@@ -169,6 +178,14 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(metadata(), "Fixture composer · \(duration)")
         track.composer = nil
         XCTAssertEqual(metadata(), duration)
+
+        var native = try JSONDecoder().decode(PackageNES.self, from: Data(#"{"authors":[],"bodies":[73000],"fades":[]}"#.utf8))
+        track.duration_ms = nil
+        XCTAssertEqual(metadata(native: native), duration)
+        native.bodies = [-1]
+        XCTAssertNil(metadata(native: native))
+        native.bodies = []
+        XCTAssertNil(metadata(native: native))
     }
 
     @MainActor
@@ -231,6 +248,7 @@ final class PresentationTests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
     }
+
     @MainActor
     private func scrollView(in view: UIView) -> UIScrollView? {
         if let scroll = view as? UIScrollView, scroll.contentSize.height > scroll.bounds.height { return scroll }
