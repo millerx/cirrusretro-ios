@@ -70,11 +70,12 @@ def version_only(file):
             and before != after)
 
 
-def routine_scope(number, sha, comments):
+def routine_scope(number, sha, comments, reviewed_at):
     # The owner (or an authorized session using the real owner identity) attests
     # that the full diff is routine presentation/docs, not changes to behavior
     # covered by the two-pass policy. No title, label or candidate setting can opt in.
     if not any(c["user"]["id"] == OWNER_ID and c["user"]["type"] == "User"
+               and c["created_at"] > reviewed_at
                and (c["body"] or "").strip() == f"Review scope: routine {sha}" for c in comments):
         return False
     pr = api(f"pulls/{number}")
@@ -131,14 +132,17 @@ def verify_reviews(number, sha):
     require(receipts and receipts[-1][1] == sha,
             "a native Codex review receipt on this exact head is required")
     # One clean first pass, not the latest clean verdict masking earlier findings
-    # or a stale first review. Unknown formats and additional receipts retain the
-    # original two-pass gate, as do any bot inline findings (resolved or not).
+    # or a stale first review. Any other submitted review or inline review comment
+    # (including other reviewers and resolved findings) retains the two-pass gate.
+    # The exact-head scope attestation must follow the completed first receipt.
     if (receipt_count == clean_receipts == len(receipts) == 1
             and len(requests) <= 1 and all(t < receipts[0][0] for t in requests)
             and summaries[0].get("has_any_findings") is False
-            and routine_scope(number, sha, comments)
-            and not any(c["user"]["id"] == CODEX_ID
-                        for c in items(f"pulls/{number}/comments"))):
+            and all(r["user"]["id"] == CODEX_ID and r["user"]["type"] == "Bot"
+                    and (r["body"] or "").startswith("<!-- codex-review-receipt:v1 -->")
+                    for r in reviews)
+            and routine_scope(number, sha, comments, receipts[0][0])
+            and not list(items(f"pulls/{number}/comments"))):
         print(f"Review {sha}: {receipts[-1][2]} (clean first pass; routine scope)")
         return
     require(earlier, "two distinct native Codex review passes ending at this head are required")

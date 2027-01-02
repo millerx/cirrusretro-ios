@@ -92,8 +92,8 @@ def summary(**updates):
                    json.dumps({"code_review": state}) + " -->")
 
 
-def scope(sha=HEAD, user=OWNER):
-    return comment(f"Review scope: routine {sha}", user)
+def scope(sha=HEAD, user=OWNER, time="2027-01-01T01:04:00Z"):
+    return comment(f"Review scope: routine {sha}", user, time)
 
 
 def request(time="2027-01-01T01:02:00Z", user=OWNER):
@@ -125,7 +125,8 @@ class ReviewGateTests(unittest.TestCase):
         self.check(comments=[request(time="2027-01-01T01:00:00Z"), receipt(), summary(), scope()])
 
     def test_scope_authority(self):
-        for marker in [None, scope(OLD), scope(user=OTHER), scope(user={"id": policy["OWNER_ID"], "type": "Bot"})]:
+        for marker in [None, scope(OLD), scope(user=OTHER), scope(user={"id": policy["OWNER_ID"], "type": "Bot"}),
+                       scope(time="2027-01-01T01:00:00Z")]:
             with self.subTest(marker=marker):
                 self.check(comments=[receipt(), summary()] + ([marker] if marker else []), accepted=False)
 
@@ -162,6 +163,14 @@ class ReviewGateTests(unittest.TestCase):
         self.check(comments=[receipt(), scope(), summary(), summary()], accepted=False)
         self.check(comments=[receipt(), scope()], accepted=False)
         self.check(inline=[{"user": BOT}], accepted=False)
+
+    def test_broader_review_evidence_retains_two_passes(self):
+        for state in ["CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "APPROVED"]:
+            with self.subTest(state=state):
+                review = dict(comment("Independent review findings", OTHER), state=state, commit_id=HEAD)
+                self.check(reviews=[review], accepted=False)
+        self.check(inline=[{"user": OTHER}], accepted=False)
+        self.check(reviews=[receipt()], comments=[summary(), scope()])
 
     def test_multiple_or_incomplete_receipts_not_single(self):
         for earlier in [receipt(OLD), receipt(verdict="Findings"), comment("<!-- codex-review-receipt:v1 -->")]:
