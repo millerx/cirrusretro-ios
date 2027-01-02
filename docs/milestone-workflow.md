@@ -21,7 +21,7 @@ For routine presentation/documentation changes, a single complete clean first na
 - The trusted main-branch verifier independently checks the complete changed-file list: only the existing presentation files `ios/App/CirrusRetro.swift`, `ios/App/ArtworkViews.swift`, `ios/Tests/PresentationTests.swift`, `README.md`, `ROADMAP.md`, `BACKLOG.md`, and `docs/ux.md` (added/modified), plus the Xcode project's two numeric marketing-version assignments only. Renames, deletes, other source files, missing/truncated evidence, or project changes other than the two version lines require two. The list is intentionally narrow; changes to navigation/rendering must not alter playback correctness, imports, persistence, artwork retrieval/consent or other sensitive logic.
 - All high-risk scope in AGENTS.md requires two native Codex passes; the existing owner-authenticated `@codex review` request between receipts and clean final summary are still required. If a change does not qualify for the fast path, follow the existing two-pass procedure. All final-head CI, trusted workflow/tag, environment, signing, Owner-only audience, and physical acceptance checks remain unchanged.
 
-Run the verifier regressions from a trusted checkout with `python3 tests/test_verify_testflight.py`. Changes to this policy/verifier itself require two reviews, final-head CI, and explicit owner approval before activation on main.
+Run the verifier regressions from a trusted checkout with `python3 tests/testflight_gate.py`. Changes to this policy/verifier itself require two reviews, final-head CI, and explicit owner approval before activation on main.
 
 ## Supplemental physical-device verification builds
 
