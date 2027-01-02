@@ -22,7 +22,7 @@ final class PresentationTests: XCTestCase {
                 .filter { $0.pathExtension == "cirruspack" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
             XCTAssertFalse(packs.isEmpty, "No .cirruspack files were staged")
         } else {
-            packs = try ["nes-v3", "single-vgm"].map { name in
+            packs = try ["nes-v3", "single-vgm", "hierarchy-r1"].map { name in
                 try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "cirruspack",
                                                            subdirectory: "Packages"))
             }

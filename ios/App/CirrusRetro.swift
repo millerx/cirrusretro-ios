@@ -601,13 +601,13 @@ struct CollectionView: View {
     @Binding var path: NavigationPath
     @State private var confirmingRemoval = false
     @State private var query = ""
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let collection = package.collection
         let name = model.catalog.collectionDisplayName(for: collection.id)
         let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let games = package.games(matching: query)
-        let rowInset = CirrusStyle.Spacing.standard + CirrusStyle.Spacing.medium
         return List {
             if !filtering {
                 VStack(alignment: .leading, spacing: CirrusStyle.Spacing.small) {
@@ -635,15 +635,12 @@ struct CollectionView: View {
                         .frame(maxWidth: .infinity, minHeight: CirrusStyle.minimumTarget, alignment: .leading)
                         .contentShape(Rectangle())
                 }
-                .listRowInsets(EdgeInsets(top: 4, leading: rowInset, bottom: 4, trailing: rowInset))
-                .listRowSeparator(.hidden)
-                .listRowBackground(
-                    Color.clear
-                        .modifier(CirrusGlassSurface())
-                        .padding(.horizontal, CirrusStyle.Spacing.standard)
-                        .padding(.vertical, 2)
-                        .accessibilityHidden(true)
-                )
+                .listRowInsets(EdgeInsets(top: 0, leading: CirrusStyle.Spacing.standard,
+                                        bottom: 0, trailing: CirrusStyle.Spacing.standard))
+                .listRowSeparator(.hidden, edges: .top)
+                .listRowSeparator(game.id == games.last?.id ? .hidden : .visible, edges: .bottom)
+                .listRowSeparatorTint(.white.opacity(contrast == .increased ? 0.32 : 0.18))
+                .listRowBackground(CirrusStyle.background)
             }
             if !filtering {
                 VStack(alignment: .leading, spacing: CirrusStyle.Spacing.small) {
