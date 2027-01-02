@@ -33,4 +33,19 @@ jobs:
           print(next(d["udid"] for runtime in runtimes
                      if ".iOS-" in runtime for d in devices[runtime] if d["name"].startswith("iPhone")))')
           xcodebuild -project ios/CirrusRetro.xcodeproj -scheme CirrusRetro -configuration Debug \
-            -destination "platform=iOS Simulator,id=$udid,arch=arm64" -parallel-testing-enabled NO test
+            -destination "platform=iOS Simulator,id=$udid,arch=arm64" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/CirrusRetroTests.xcresult" test
+      - name: Export simulator screenshots
+        if: always() && !cancelled()
+        run: |
+          result="$RUNNER_TEMP/CirrusRetroTests.xcresult"
+          if [[ -d "$result" ]]; then
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/library-screenshots"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: library-simulator-screenshots
+          path: ${{ runner.temp }}/library-screenshots
+          retention-days: 14
+          if-no-files-found: ignore

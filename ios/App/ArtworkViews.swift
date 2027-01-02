@@ -57,15 +57,45 @@ private struct Thumbnail: View {
     }
 }
 
-struct ConsoleThumbnail: View {
+struct CirrusArtworkFade: ViewModifier {
+    let startPoint: UnitPoint
+    let endPoint: UnitPoint
+
+    func body(content: Content) -> some View {
+        content.mask {
+            LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: 0.65),
+                .init(color: .clear, location: 1)
+            ], startPoint: startPoint, endPoint: endPoint)
+        }
+    }
+}
+
+struct ConsoleArtwork: View {
     let model: PlayerModel
     let collection: InstalledCollection
     @State private var image: CGImage?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let credit = collection.manifest.console_image?.credit
-        Thumbnail(image: image, label: credit?.title ?? "Console", symbol: "gamecontroller")
-            .frame(width: 96, height: 60)
+        let compact = typeSize.isAccessibilitySize
+        Color.clear
+            .frame(width: compact ? 56 : 130, height: compact ? 64 : 108)
+            .overlay {
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(.leading, CirrusStyle.Spacing.small)
+                        .modifier(CirrusArtworkFade(startPoint: .leading, endPoint: .trailing))
+                } else {
+                    Image(systemName: "gamecontroller")
+                        .font(.system(size: compact ? 20 : 28, weight: .light))
+                        .foregroundStyle(CirrusStyle.violet)
+                }
+            }
+            .accessibilityHidden(true)
             .task(id: collection.generation) {
                 image = nil
                 guard let photo = collection.manifest.console_image else { return }
