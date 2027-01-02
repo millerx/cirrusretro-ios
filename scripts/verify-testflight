@@ -41,12 +41,65 @@ def items(path, field=None):
         page += 1
 
 
+# This conservative allowlist is evaluated by the verifier from trusted main,
+# not by the candidate or a PR label. Mixed UI files also need an owner-authenticated
+# exact-head routine-scope attestation; a presentation file can contain sensitive logic.
+ROUTINE_PATHS = {
+    "ios/App/CirrusRetro.swift", "ios/App/ArtworkViews.swift",
+    "ios/Tests/PresentationTests.swift",
+    "README.md", "ROADMAP.md", "BACKLOG.md", "docs/ux.md",
+}
+PROJECT_PATH = "ios/CirrusRetro.xcodeproj/project.pbxproj"
+
+
+def version_only(file):
+    # Do not allow build setting, source membership or signing changes. Missing or
+    # truncated patches cannot qualify. Only paired numeric marketing version lines.
+    patch = file.get("patch")
+    if not isinstance(patch, str):
+        return False
+    lines = patch.splitlines()
+    before = [line[1:] for line in lines if line.startswith("-")]
+    after = [line[1:] for line in lines if line.startswith("+")]
+    pattern = r"(\s*MARKETING_VERSION = )[0-9]+\.[0-9]+\.[0-9]+;"
+    return (file["status"] == "modified"
+            and len(before) == len(after) == file.get("additions") == file.get("deletions") == 2
+            and file.get("changes") == 4
+            and all(re.fullmatch(pattern, line) for line in before + after)
+            and len(set(before)) == len(set(after)) == 1
+            and before != after)
+
+
+def routine_scope(number, sha, comments):
+    # The owner (or an authorized session using the real owner identity) attests
+    # that the full diff is routine presentation/docs, not changes to behavior
+    # covered by the two-pass policy. No title, label or candidate setting can opt in.
+    if not any(c["user"]["id"] == OWNER_ID and c["user"]["type"] == "User"
+               and (c["body"] or "").strip() == f"Review scope: routine {sha}" for c in comments):
+        return False
+    pr = api(f"pulls/{number}")
+    if pr["head"]["sha"] != sha:
+        return False
+    files = list(items(f"pulls/{number}/files"))
+    # GitHub caps the listing; incomplete or ambiguous evidence is not routine.
+    if not 0 < len(files) == pr["changed_files"] < 3000:
+        return False
+    if len({f["filename"] for f in files}) != len(files):
+        return False
+    return all(not f.get("previous_filename") and (
+        (f["filename"] in ROUTINE_PATHS and f["status"] in {"added", "modified"})
+        or (f["filename"] == PROJECT_PATH and version_only(f))
+    ) for f in files)
+
+
 def verify_reviews(number, sha):
     commits = {c["sha"] for c in items(f"pulls/{number}/commits")}
     comments = list(items(f"issues/{number}/comments"))
     reviews = list(items(f"pulls/{number}/reviews"))
     receipts = []
     summaries = []
+    receipt_count = 0
+    clean_receipts = 0
     for entry in comments + reviews:
         if entry["user"]["id"] != CODEX_ID or entry["user"]["type"] != "Bot":
             continue
@@ -57,6 +110,9 @@ def verify_reviews(number, sha):
                 summaries.append(json.loads(state[1])["code_review"])
         if not body.startswith("<!-- codex-review-receipt:v1 -->"):
             continue
+        receipt_count += 1
+        if re.search(r"^Codex Review: Didn\x27t find any major issues\.", body, re.M):
+            clean_receipts += 1
         match = re.search(r"^\*\*Reviewed commit:\*\* `([0-9a-f]{10,40})`\s*$", body, re.M)
         if not match:
             continue
@@ -69,11 +125,23 @@ def verify_reviews(number, sha):
     requests = [c["created_at"] for c in comments if c["user"]["id"] == OWNER_ID
                 and re.match(r"^@codex review\b", c["body"] or "", re.I)]
     earlier = [r for r in receipts[:-1] if any(r[0] < t < receipts[-1][0] for t in requests)]
-    require(earlier and receipts[-1][1] == sha,
-            "two distinct native Codex review passes ending at this head are required")
     require(len(summaries) == 1 and summaries[0]["commit_sha"] == sha
             and summaries[0]["status"] == "completed" and summaries[0]["has_unresolved_findings"] is False,
             "a completed Codex verdict with no unresolved findings is required on this head")
+    require(receipts and receipts[-1][1] == sha,
+            "a native Codex review receipt on this exact head is required")
+    # One clean first pass, not the latest clean verdict masking earlier findings
+    # or a stale first review. Unknown formats and additional receipts retain the
+    # original two-pass gate, as do any bot inline findings (resolved or not).
+    if (receipt_count == clean_receipts == len(receipts) == 1
+            and len(requests) <= 1 and all(t < receipts[0][0] for t in requests)
+            and summaries[0].get("has_any_findings") is False
+            and routine_scope(number, sha, comments)
+            and not any(c["user"]["id"] == CODEX_ID
+                        for c in items(f"pulls/{number}/comments"))):
+        print(f"Review {sha}: {receipts[-1][2]} (clean first pass; routine scope)")
+        return
+    require(earlier, "two distinct native Codex review passes ending at this head are required")
     for _, commit, url in (earlier[-1], receipts[-1]):
         print(f"Review {commit}: {url}")
 
