@@ -101,7 +101,7 @@ struct ConsoleArtwork: View {
 
     private var libraryArtwork: some View {
         let compact = typeSize.isAccessibilitySize
-        Color.clear
+        return Color.clear
             .frame(width: compact ? 96 : 130, height: compact ? 46 : 108, alignment: .leading)
             .overlay {
                 if let image {
