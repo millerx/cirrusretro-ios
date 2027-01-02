@@ -22,7 +22,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | Maintenance · Console display names | 0.5.8 |
 | Maintenance · Feature simplification (complete) | 0.5.9 |
 | Maintenance · Playback simplification (complete) | 0.5.10 |
-| Artwork support | 0.5.11 |
+| Artwork support (complete) | 0.5.11 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
