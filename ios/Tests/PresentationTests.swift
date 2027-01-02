@@ -50,16 +50,32 @@ final class PresentationTests: XCTestCase {
             originalWindow.makeKey()
         }
         for (name, size) in [("Default", DynamicTypeSize.large), ("Accessibility-5", .accessibility5)] {
-            window.rootViewController = UIHostingController(rootView: PlayerView(model: model).dynamicTypeSize(size))
+            let viewport = CGSize(width: min(window.bounds.width, 375), height: min(window.bounds.height, 667))
+            let container = UIViewController()
+            container.view.backgroundColor = .black
+            container.traitOverrides.horizontalSizeClass = .compact
+            let host = UIHostingController(rootView: PlayerView(model: model).dynamicTypeSize(size))
+            container.addChild(host)
+            container.view.addSubview(host.view)
+            host.view.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                host.view.centerXAnchor.constraint(equalTo: container.view.centerXAnchor),
+                host.view.topAnchor.constraint(equalTo: container.view.topAnchor),
+                host.view.widthAnchor.constraint(equalToConstant: viewport.width),
+                host.view.heightAnchor.constraint(equalToConstant: viewport.height)
+            ])
+            host.didMove(toParent: container)
+            window.rootViewController = container
             window.makeKeyAndVisible()
             // Let the List appear and its visible tiles display the predecoded photos.
             try await Task.sleep(for: .milliseconds(500))
-            let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+            XCTAssertEqual(host.view.bounds.size, viewport)
+            let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
             let image = renderer.image { _ in
-                XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+                XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true))
             }
             let screenshot = XCTAttachment(image: image)
-            screenshot.name = "Library-\(name)-\(Int(window.bounds.width))pt"
+            screenshot.name = "Library-\(name)-\(Int(viewport.width))x\(Int(viewport.height))pt"
             screenshot.lifetime = .keepAlways
             add(screenshot)
         }
