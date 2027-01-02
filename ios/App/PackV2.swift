@@ -160,7 +160,7 @@ extension PackManifest {
     func checkBindings(from old: InstalledCollection, metadata: [String: MusicMetadata],
                        predecessorProgram: (File) throws -> String?) throws {
         guard schema_version >= old.manifest.schema_version else { throw PlayerFailure("Package schema downgrade") }
-        guard schema_version == 2 else { return }
+        guard usesNativeCatalog else { return }
         guard old.metadata.values.allSatisfy({ $0.format.console == console }) else {
             throw PlayerFailure("Predecessor contains a different console")
         }

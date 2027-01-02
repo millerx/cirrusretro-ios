@@ -16,7 +16,7 @@ struct CollectionCatalog {
 
     struct Soundtrack {
         let manifest: PackManifest.Soundtrack
-        let gameTitle: String
+        let gameID, gameTitle: String
         let music: [PackManifest.Track]
 
         func tracks(in section: SoundtrackSection) -> [PackManifest.Track] {
@@ -30,6 +30,7 @@ struct CollectionCatalog {
     }
 
     let collection: InstalledCollection
+    let covers: [String: CoverRequest]
     let games: [String: PackManifest.Game]
     let soundtracks: [String: Soundtrack]
     let tracks: [String: Track]
@@ -46,17 +47,31 @@ struct CollectionCatalog {
         for game in collection.manifest.games {
             games[game.id] = game
             for manifest in game.soundtracks {
-                let music = collection.manifest.schema_version == 2 ? manifest.listeningOrder(metadata: collection.metadata) : []
-                let soundtrack = Soundtrack(manifest: manifest, gameTitle: game.title, music: music)
+                let music = collection.manifest.usesNativeCatalog ? manifest.listeningOrder(metadata: collection.metadata) : []
+                let soundtrack = Soundtrack(manifest: manifest, gameID: game.id, gameTitle: game.title, music: music)
                 soundtracks[manifest.id] = soundtrack
                 for track in manifest.tracks {
                     tracks[track.id] = Track(manifest: track, soundtrack: soundtrack)
                 }
             }
         }
+        covers = CoverRequest.catalog(for: collection)
         self.games = games
         self.soundtracks = soundtracks
         self.tracks = tracks
+    }
+
+    // A game leading to a disc picker is not a track-list opening.
+    func trackRequest(for route: LibraryRoute) -> CoverRequest? {
+        switch route {
+        case .game(let id, let gameID) where id == collection.id:
+            guard case .tracks = gameDestination(gameID) else { return nil }
+            return covers[gameID]
+        case .soundtrack(let id, let disc) where id == collection.id:
+            guard let soundtrack = soundtracks[disc] else { return nil }
+            return covers[soundtrack.gameID]
+        default: return nil
+        }
     }
 
     func games(matching query: String) -> [PackManifest.Game] {

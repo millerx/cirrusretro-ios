@@ -7,7 +7,7 @@ probe=$(mktemp -d)
 trap 'rm -rf "$probe"' EXIT
 printf '#include "cirrus_music.h"\n#include <zlib.h>\n' > "$probe/bridge.h"
 swiftc -O -I "$root/include" -import-objc-header "$probe/bridge.h" \
-    "$root"/ios/App/{MusicLibrary,PackManifest,PackV2,StoredArchive,CollectionStore,LibraryCatalog,PlaybackSequence}.swift \
+    "$root"/ios/App/{MusicLibrary,PackManifest,PackV2,PackV3,ArtworkImage,StoredArchive,CollectionStore,LibraryCatalog,PlaybackSequence}.swift \
     "$root/tests/package-import/main.swift" "$root/build/libcirrus_nsf.a" \
     "$root/build/_deps/game_music_emu-build/gme/libgme.a" -lc++ -lz -o "$probe/import"
 if [[ $# -eq 0 ]]; then

@@ -16,10 +16,12 @@ struct PlayerView: View {
     @State private var choosing = false
     @State private var query = ""
     @State private var tab = 0
+    @State private var path = NavigationPath()
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         TabView(selection: $tab) {
-            NavigationStack {
+            NavigationStack(path: $path) {
                 List {
                     if model.importing {
                         HStack {
@@ -36,11 +38,19 @@ struct PlayerView: View {
                     }
                 }
                 .navigationDestination(for: LibraryRoute.self) { route in
-                    LibraryDestination(model: model, route: route) { tab = 1 }
+                    LibraryDestination(model: model, route: route, path: $path, opening: nil) { tab = 1 }
+                }
+                .navigationDestination(for: TrackVisit.self) { visit in
+                    LibraryDestination(model: model, route: visit.route, path: $path, opening: visit.opening) { tab = 1 }
                 }
                 .navigationTitle("Library")
                 .searchable(text: $query, prompt: "Search music")
                 .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        NavigationLink {
+                            ArtworkSettings(model: model)
+                        } label: { Label("Artwork settings", systemImage: "photo") }
+                    }
                     ToolbarItem(placement: .primaryAction) {
                         Button { choosing = true } label: { Label("Import from Files", systemImage: "plus") }
                             .disabled(model.busy)
@@ -64,6 +74,9 @@ struct PlayerView: View {
                 .tabItem { Label("Playback", systemImage: "play.circle") }
                 .tag(1)
         }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { Task { await model.artwork.purgeExpired() } }
+        }
     }
 
     @ViewBuilder
@@ -72,8 +85,11 @@ struct PlayerView: View {
             Section("Collections") {
                 ForEach(model.catalog.collections) { collection in
                     NavigationLink(value: LibraryRoute.collection(collection.id)) {
-                        LibraryTitle(title: model.catalog.collectionDisplayName(for: collection.id),
-                                     subtitle: "Revision \(collection.manifest.revision)")
+                        HStack {
+                            ConsoleThumbnail(model: model, collection: collection)
+                            LibraryTitle(title: model.catalog.collectionDisplayName(for: collection.id),
+                                         subtitle: "Revision \(collection.manifest.revision)")
+                        }
                     }
                 }
             }
@@ -94,7 +110,65 @@ struct PlayerView: View {
             Text("No matching music").foregroundStyle(.secondary)
         }
         ForEach(results) { result in
-            LibrarySearchRow(model: model, result: result) { tab = 1 }
+            LibrarySearchRow(model: model, result: result, path: $path) { tab = 1 }
+        }
+    }
+}
+
+// Non-restorable visit. Only an explicit activation can create an opening.
+private struct TrackVisit: Hashable {
+    let route: LibraryRoute
+    let opening: TrackOpening
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.opening === rhs.opening }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(opening)) }
+}
+
+private struct LibraryLink<Label: View>: View {
+    @ObservedObject var model: PlayerModel
+    @Binding var path: NavigationPath
+    let route: LibraryRoute
+    @ViewBuilder let label: () -> Label
+    @Environment(\.scenePhase) private var phase
+
+    private var trackRequest: CoverRequest? {
+        switch route {
+        case .game(let id, _), .soundtrack(let id, _):
+            return model.catalog.packages[id]?.trackRequest(for: route)
+        default: return nil
+        }
+    }
+
+    private func canOpen(_ request: CoverRequest) -> Bool {
+        guard !request.synthetic else { return false }
+        switch request.provider {
+        case .libretro: return model.remoteArtwork
+        case .zophar:
+            guard let owner = request.ownerGeneration else { return false }
+            return owner == model.zopharGeneration
+        }
+    }
+
+    var body: some View {
+        if let request = trackRequest, canOpen(request) {
+            Button {
+                if phase == .active, !model.busy, let version = model.artworkVersion {
+                    path.append(TrackVisit(route: route, opening: TrackOpening(request, version: version)))
+                } else {
+                    path.append(route)
+                }
+            } label: {
+                HStack {
+                    label()
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink(value: route, label: label)
         }
     }
 }
@@ -102,12 +176,13 @@ struct PlayerView: View {
 private struct LibrarySearchRow: View {
     @ObservedObject var model: PlayerModel
     let result: LibrarySearchResult
+    @Binding var path: NavigationPath
     let showPlayback: () -> Void
 
     var body: some View {
         switch result.id {
         case .route(let route):
-            NavigationLink(value: route) {
+            LibraryLink(model: model, path: $path, route: route) {
                 LibraryTitle(title: result.title, subtitle: result.context)
             }
         case .track(let id, let track):
@@ -122,6 +197,8 @@ private struct LibrarySearchRow: View {
 private struct LibraryDestination: View {
     @ObservedObject var model: PlayerModel
     let route: LibraryRoute
+    @Binding var path: NavigationPath
+    let opening: TrackOpening?
     let showPlayback: () -> Void
     @State private var pendingRemoval: Recording?
 
@@ -129,7 +206,7 @@ private struct LibraryDestination: View {
         switch route {
         case .collection(let id):
             if let package = model.catalog.packages[id] {
-                CollectionView(model: model, package: package)
+                CollectionView(model: model, package: package, path: $path)
             } else {
                 ContentUnavailableView("Collection unavailable", systemImage: "music.note.list")
             }
@@ -137,10 +214,10 @@ private struct LibraryDestination: View {
             if let package = model.catalog.packages[id] {
                 switch package.gameDestination(gameID) {
                 case .tracks(let soundtrack):
-                    SoundtrackView(model: model, collection: package.collection, soundtrack: soundtrack, showPlayback: showPlayback)
+                    SoundtrackView(model: model, package: package, soundtrack: soundtrack, opening: opening, showPlayback: showPlayback)
                 case .soundtracks(let game):
                     List(game.soundtracks) { soundtrack in
-                        NavigationLink(value: LibraryRoute.soundtrack(collection: id, id: soundtrack.id)) {
+                        LibraryLink(model: model, path: $path, route: .soundtrack(collection: id, id: soundtrack.id)) {
                             Text(verbatim: soundtrack.title)
                         }
                     }
@@ -153,7 +230,7 @@ private struct LibraryDestination: View {
             }
         case .soundtrack(let id, let soundtrackID):
             if let package = model.catalog.packages[id], let soundtrack = package.soundtracks[soundtrackID] {
-                SoundtrackView(model: model, collection: package.collection, soundtrack: soundtrack, showPlayback: showPlayback)
+                SoundtrackView(model: model, package: package, soundtrack: soundtrack, opening: opening, showPlayback: showPlayback)
             } else {
                 ContentUnavailableView("Soundtrack unavailable", systemImage: "music.note.list")
             }
@@ -192,18 +269,51 @@ private struct LibraryDestination: View {
 
 private struct SoundtrackView: View {
     @ObservedObject var model: PlayerModel
-    let collection: InstalledCollection
+    let package: CollectionCatalog
     let soundtrack: CollectionCatalog.Soundtrack
+    let opening: TrackOpening?
     let showPlayback: () -> Void
     @State private var section = SoundtrackSection.music
+    @Environment(\.scenePhase) private var phase
+    @State private var cover: (demand: CoverDemand, result: CoverResult)?
+
+    private struct CoverDemand: Equatable {
+        let request: CoverRequest
+        let version: UInt64
+    }
+
+    private var coverDemand: CoverDemand? {
+        guard phase == .active, !model.busy, model.showsArtwork(package.collection), let version = model.artworkVersion,
+              let request = package.covers[soundtrack.gameID], !request.synthetic else { return nil }
+        return CoverDemand(request: request, version: version)
+    }
+
+    private func coverResult(for demand: CoverDemand?) -> CoverResult? {
+        guard let request = package.covers[soundtrack.gameID] else {
+            return .missing(package.games[soundtrack.gameID]?.cover == nil ? .unmapped : .localOnly)
+        }
+        guard !request.synthetic else { return .missing(.localOnly) }
+        guard let demand else { return .missing(.unavailable) }
+        return cover?.demand == demand ? cover?.result : nil
+    }
 
     var body: some View {
-        let hasMusicSection = collection.manifest.schema_version == 2
+        let collection = package.collection
+        let demand = coverDemand
+        let hasMusicSection = collection.manifest.usesNativeCatalog
         let shownSection = hasMusicSection ? section : .everything
         let scope = SoundtrackSectionID(collection: collection.id, soundtrack: soundtrack.manifest.id,
                                         section: shownSection)
         let tracks = soundtrack.tracks(in: shownSection)
         List {
+            if model.showsArtwork(collection) {
+                NavigationLink {
+                    ArtworkCredits(manifest: collection.manifest)
+                } label: {
+                    SoundtrackCover(name: soundtrack.gameTitle, provider: package.covers[soundtrack.gameID]?.provider,
+                                    result: coverResult(for: demand))
+                }
+            }
             if hasMusicSection {
                 Picker("Soundtrack section", selection: $section) {
                     ForEach(SoundtrackSection.allCases, id: \.self) { section in
@@ -229,6 +339,27 @@ private struct SoundtrackView: View {
             }
         }
         .navigationTitle(soundtrack.manifest.title)
+        // Only an opened track page owns a request. Scrolling and changing
+        // sections must not trigger new cache reads or network requests.
+        .task(id: demand) {
+            cover = nil
+            guard let demand else { opening?.invalidate(); return }
+            let result = await model.artwork.cover(demand.request, version: demand.version, opening: opening)
+            guard !Task.isCancelled else { return }
+            cover = (demand, result)
+        }
+        .task(id: coverDeadline) {
+            guard let deadline = coverDeadline else { return }
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) } catch { return }
+            guard !Task.isCancelled, let demand, coverDeadline == deadline else { return }
+            cover = (demand, .missing(.reopen))
+        }
+        .onDisappear { opening?.invalidate(); cover = nil }
+    }
+
+    private var coverDeadline: Date? {
+        guard case .loaded(_, let deadline) = cover?.result else { return nil }
+        return deadline
     }
 }
 
@@ -272,6 +403,7 @@ private struct LibraryTitle: View {
 private struct CollectionView: View {
     @ObservedObject var model: PlayerModel
     let package: CollectionCatalog
+    @Binding var path: NavigationPath
     @State private var confirmingRemoval = false
     @State private var query = ""
 
@@ -286,7 +418,7 @@ private struct CollectionView: View {
             }
             Section("Games") {
                 ForEach(games) { game in
-                    NavigationLink(value: LibraryRoute.game(collection: collection.id, id: game.id)) {
+                    LibraryLink(model: model, path: $path, route: .game(collection: collection.id, id: game.id)) {
                         LibraryTitle(title: game.title, subtitle: game.release_region)
                     }
                 }
@@ -303,6 +435,13 @@ private struct CollectionView: View {
             }
         }
         .navigationTitle(name)
+        .toolbar {
+            if collection.manifest.console_image != nil || collection.manifest.box_art != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    NavigationLink("Artwork credits") { ArtworkCredits(manifest: collection.manifest) }
+                }
+            }
+        }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search games")
         .confirmationDialog("Remove this collection and its offline music?", isPresented: $confirmingRemoval) {
             Button("Remove Collection", role: .destructive) { model.remove(collection) }

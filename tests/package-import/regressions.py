@@ -161,3 +161,131 @@ m["revision"] = 4
 write(m, payloads)
 run(v2, retired, changed, status=1)
 print("Public package profile, migration and process-recovery regressions passed")
+
+# Builder 0.6.1. Keep these tests hermetic, including on-demand references.
+import zlib
+
+v3, plain, live = [fixtures / f"{stem}-v3.cirruspack" for stem in ("nes", "plain", "libretro")]
+for line in Path(__file__).with_name("builder-v3.sha256").read_text().splitlines():
+    digest, name = line.split()
+    assert hashlib.sha256((fixtures / name).read_bytes()).hexdigest() == digest
+    if name.startswith("invalid-"):
+        run(v2, fixtures / name, status=1)
+assert run(v1, v2, v3, live, live).count("rows 16 positions 12") == 4
+track_open = fixtures / "track-open-v3.cirruspack"
+assert run(v2, v3, live, track_open, track_open).count("rows 16 positions 12") == 5
+run(track_open, live, status=1)
+with ZipFile(track_open) as f:
+    study = json.loads(f.read("manifest.json"))
+    track_members = {k: f.read(k) for k in f.namelist() if k != "manifest.json"}
+for field, values in {
+    "cover": ["study.jpg", "nes_.jpg", "nes_-a.jpg", "nes_a.jpg\n", "nes_a.jpeg", "nes_a.JPG",
+              "nes_%41.jpg", "nes_a/b.jpg", "nes_a..jpg", "nes_a.jpg?x", "nes_" + "a"*117 + ".jpg"],
+    "provider": ["Zophar", "Zophar’s Domain", "Libretro Thumbnails"],
+    "index": [None, {"as_of": "2027-01-01", "sha256": "f"*64}],
+    "access": ["test-only", "on-demand", "TRACK-OPEN"],
+    "base_url": [study["box_art"]["base_url"].replace("net/", "net:443/"),
+                 study["box_art"]["base_url"].replace("fi.", "user@fi."),
+                 study["box_art"]["base_url"] + "../"]
+}.items():
+    for value in values:
+        broken = deepcopy(study)
+        (broken["games"][0] if field=="cover" else broken["box_art"])[field] = value
+        write(broken, track_members)
+        run(live, changed, status=1)
+run(v1, v3)
+run(v2, plain)
+run(v3, plain, status=1)
+with ZipFile(live) as f:
+    remote = json.loads(f.read("manifest.json"))
+    photo = f.read("artwork/console.png")
+    members = {k: f.read(k) for k in f.namelist() if k != "manifest.json"}
+remote["schema_version"] = remote.pop("schema_version")
+assert remote["box_art"]["index"]["sha256"] == hashlib.sha256((fixtures / "synthetic-boxarts.html").read_bytes()).hexdigest()
+write(remote, members)
+run(changed)
+for location, key, values in [
+    ((), "schema_version", (1, 2, 4, None)),
+    ((), "console_image", (None, {}, "delete")),
+    ((), "box_art", ("delete", None)),
+    (("box_art",), "access", ("test-only", "offline-only", None)),
+    (("box_art",), "provider", ("libretro thumbnails", " ")),
+    (("box_art",), "rights", ("", None)),
+    (("box_art",), "index", ("delete", None)),
+    (("box_art", "index"), "sha256", ("A"*64, "0"*63, "0"*64+"\n")),
+    (("box_art", "index"), "as_of", ("2026-02-29", "0000-04-31", "2026-1-01")),
+    (("games", 0), "cover", ("delete", ".", "../a.png", "a%20b.png", "a.png\n", "a.PNG", "a"*252+".png", "ä.png", "a?b.png")),
+    (("console_image",), "sha256", ("a"*64, "")),
+    (("console_image",), "media_type", ("image/jpeg", "image/webp")),
+    (("console_image", "credit"), "license", ("CC BY-SA 3.0",)),
+    (("console_image", "credit"), "author", (" ", "a"*257, "delete")),
+    (("console_image", "credit"), "license_url", ("http://invalid",)),
+    (("console_image", "credit"), "extra", ("x",)),
+    (("box_art",), "base_url", tuple(remote["box_art"]["base_url"].replace(a,b) for a,b in [
+        ("Nintendo%20Entertainment", "Super%20Nintendo%20Entertainment"),
+        ("https:", "http:"), (".com/", ".com:443/"), (".com/", ".com./"),
+        ("Named_", "named_"), ("thumbnails", "user@thumbnails"), ("%20", " ")])),
+]:
+    for value in values:
+        m = deepcopy(remote)
+        obj = m
+        for part in location:
+            obj = obj[part]
+        if value == "delete":
+            del obj[key]
+        else:
+            obj[key] = value
+        write(m, members)
+        run(changed, status=1)
+
+m = deepcopy(remote)
+m["box_art"] = dict(base_url="https://fi.zophar.net/soundcovers/nintendo-nes-nsf/",
+                    provider="Offline", rights="Reference only", access="offline-only")
+m["games"][0]["cover"] = "study.jpg"
+write(m, members)
+run(changed)
+m["revision"] = 5
+m["games"][0]["soundtracks"][0]["tracks"][0]["id"] = "new-id"
+write(m, members)
+run(live, changed, status=1)
+write(dict(manifest, revision=5), payloads)
+run(live, changed, status=1)
+write(remote, payloads)
+run(changed, status=1)
+write(remote, {**members, "artwork/console.jpg": photo})
+run(changed, status=1)
+write(manifest, members)
+run(changed, status=1)
+
+def png_chunk(tag, body):
+    return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag+body))
+
+
+def reject_photo(blob, jpg=False):
+    m = deepcopy(remote)
+    name = "artwork/console.jpg" if jpg else "artwork/console.png"
+    m["console_image"].update(path=name, media_type="image/jpeg" if jpg else "image/png",
+                              sha256=hashlib.sha256(blob).hexdigest())
+    write(m, {**payloads, name: blob})
+    run(changed, status=1)
+
+
+for blob in [photo[:-1], photo+b"x", photo[:32]+bytes([photo[32]^1])+photo[33:],
+             photo[:33]+png_chunk(b"acTL", bytes(8))+photo[33:],
+             photo[:33]+png_chunk(b"IDAT", zlib.compress(b"\0"))+photo[-12:],
+             photo[:16]+bytes([255])*8+photo[24:], bytes((12 << 20)+1)]:
+    reject_photo(blob)
+reject_photo(b"\xff\xd8\xff\xc2\0\x11"+bytes(15)+b"\xff\xd9", True)
+for phase, revision in [("incoming", 2), ("staged", 2), ("published", 3)]:
+    root = temp / ("v3-" + phase)
+    run("--recovery", root, "install", v2)
+    run("--recovery", root, phase, v3, status=42)
+    assert run("--recovery", root, "read").strip() == str(revision)
+    run("--recovery", root, "install", v3)
+    base = root / "CirrusCollections/multi-nsf"
+    image = next(base.glob("*/console"))
+    image.unlink()
+    assert run("--recovery", root, "read").strip() == "3"
+    run("--recovery", root, "install", v3)
+    assert next(base.glob("*/console")).read_bytes() == photo
+print("Pinned v3 import, repair, upgrade and adversarial artwork checks passed")

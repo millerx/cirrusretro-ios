@@ -3,10 +3,14 @@ import Foundation
 // The v1 envelope allows stored members only. Directory order may differ from
 // local order. Validate all extents before reading or checksumming member data.
 struct StoredArchive {
+    static let imagePaths = ["artwork/console.png", "artwork/console.jpg"]
     static let limit = 256 << 20
     private var directoryBytes = 0
     func enforceVersion(_ version: Int) throws {
-        guard version == 1 || version == 2 else { throw PlayerFailure("Unsupported package schema version") }
+        guard (1...3).contains(version) else { throw PlayerFailure("Unsupported package schema version") }
+        if version < 3 && (members.count > 2049 || !names.isDisjoint(with: Self.imagePaths)) {
+            throw PlayerFailure("Unexpected artwork or excess archive members")
+        }
         if version == 1 {
             guard bytes.count <= 32 << 20, directoryBytes <= 128 << 10, members.count <= 256,
                   (members["manifest.json"]?.count ?? 0) <= 1 << 20,
@@ -52,7 +56,7 @@ struct StoredArchive {
             let end = b.count - 22
             let count = u16(end + 10), directory = u32(end + 16)
             guard u32(end) == 0x06054b50, u32(end + 4) == 0, u16(end + 20) == 0,
-                  (1...2049).contains(count), u16(end + 8) == count,
+                  (1...2050).contains(count), u16(end + 8) == count,
                   u32(end + 12) <= 512 << 10, directory + u32(end + 12) == end else { throw invalid }
 
             directoryBytes = u32(end + 12)
@@ -69,8 +73,8 @@ struct StoredArchive {
                       u16(pos + 34) == 0, u32(pos + 24) == size,
                       attributes & 0x18 == 0, kind == 0 || kind == 8,
                       let name = String(bytes: b[nameStart..<nameEnd], encoding: .ascii),
-                      members[name] == nil, name == "manifest.json" || Self.musicPath(name),
-                      size <= (name == "manifest.json" ? 16 << 20 : 8 << 20) else { throw invalid }
+                      members[name] == nil, name == "manifest.json" || Self.musicPath(name) || Self.imagePaths.contains(name),
+                      size <= (name == "manifest.json" ? 16 << 20 : Self.imagePaths.contains(name) ? 12 << 20 : 8 << 20) else { throw invalid }
                 try extras(nameEnd..<extraEnd)
                 total += size
                 guard total <= Self.limit else { throw invalid }
