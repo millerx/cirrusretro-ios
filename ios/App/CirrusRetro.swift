@@ -29,14 +29,25 @@ struct PlayerView: View {
                             Spacer()
                             Button("Cancel") { model.cancelImport() }
                         }
+                        .libraryListRow()
                     }
-                    if let message = model.libraryMessage { Text(message) }
+                    if let message = model.libraryMessage {
+                        Text(message).foregroundStyle(CirrusStyle.primaryText)
+                            .libraryListRow()
+                    }
                     if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        LibraryBrand()
+                            .libraryListRow(top: CirrusStyle.Spacing.large)
                         librarySections
                     } else {
                         searchResults
                     }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(CirrusStyle.background.ignoresSafeArea())
+                .environment(\.colorScheme, .dark)
+                .tint(CirrusStyle.accent)
                 .navigationDestination(for: LibraryRoute.self) { route in
                     LibraryDestination(model: model, route: route, path: $path, opening: nil) { tab = 1 }
                 }
@@ -44,15 +55,23 @@ struct PlayerView: View {
                     LibraryDestination(model: model, route: visit.route, path: $path, opening: visit.opening) { tab = 1 }
                 }
                 .navigationTitle("Library")
+                .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $query, prompt: "Search music")
+                .toolbarBackground(CirrusStyle.background, for: .navigationBar, .tabBar)
+                .toolbarBackground(.visible, for: .navigationBar, .tabBar)
+                .toolbarColorScheme(.dark, for: .navigationBar, .tabBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         NavigationLink {
                             ArtworkSettings(model: model)
-                        } label: { Label("Artwork settings", systemImage: "photo") }
+                        } label: {
+                            Label("Artwork settings", systemImage: "photo")
+                                .foregroundStyle(CirrusStyle.accent)
+                        }
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button { choosing = true } label: { Label("Import from Files", systemImage: "plus") }
+                            .tint(CirrusStyle.accent)
                             .disabled(model.busy)
                     }
                 }
@@ -81,25 +100,36 @@ struct PlayerView: View {
 
     @ViewBuilder
     private var librarySections: some View {
-        if !model.catalog.collections.isEmpty {
-            Section("Collections") {
-                ForEach(model.catalog.collections) { collection in
-                    NavigationLink(value: LibraryRoute.collection(collection.id)) {
-                        HStack {
-                            ConsoleThumbnail(model: model, collection: collection)
-                            LibraryTitle(title: model.catalog.collectionDisplayName(for: collection.id),
-                                         subtitle: "Revision \(collection.manifest.revision)")
-                        }
-                    }
+        ForEach(model.catalog.collections) { collection in
+            Button {
+                path.append(LibraryRoute.collection(collection.id))
+            } label: {
+                LibraryTile(title: model.catalog.collectionDisplayName(for: collection.id)) {
+                    ConsoleArtwork(model: model, collection: collection)
                 }
             }
+            .buttonStyle(CirrusGlassButtonStyle())
+            .libraryListRow()
         }
         if !model.recordings.isEmpty {
-            NavigationLink("Individual Imports", value: LibraryRoute.imports)
+            Button {
+                path.append(LibraryRoute.imports)
+            } label: {
+                LibraryTile(title: "Individual Imports") {
+                    Image(systemName: "music.note.list")
+                        .font(CirrusStyle.rowTitle)
+                        .foregroundStyle(CirrusStyle.accent)
+                        .frame(width: 34)
+                        .padding(.leading, CirrusStyle.Spacing.medium)
+                }
+            }
+            .buttonStyle(CirrusGlassButtonStyle())
+            .libraryListRow()
         }
         if model.recordings.isEmpty && model.catalog.collections.isEmpty && !model.busy {
             Text("Import a cirruspack, NSF, NSFe, SPC or VGM file to start your library.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(CirrusStyle.secondaryText)
+                .libraryListRow()
         }
     }
 
@@ -107,11 +137,176 @@ struct PlayerView: View {
     private var searchResults: some View {
         let results = model.catalog.search(query)
         if results.isEmpty {
-            Text("No matching music").foregroundStyle(.secondary)
+            Text("No matching music")
+                .foregroundStyle(CirrusStyle.secondaryText)
+                .libraryListRow()
         }
         ForEach(results) { result in
             LibrarySearchRow(model: model, result: result, path: $path) { tab = 1 }
+                .listRowBackground(CirrusStyle.background)
         }
+    }
+}
+
+enum CirrusStyle {
+    static let background = Color.black
+    static let accent = Color(red: 0, green: 229.0 / 255, blue: 1)
+    static let violet = Color(red: 148.0 / 255, green: 112.0 / 255, blue: 1)
+    static let primaryText = Color(white: 0.96)
+    static let secondaryText = Color(white: 0.72)
+    static let brandTitle = Font.largeTitle.weight(.bold)
+    static let compactBrandTitle = Font.title2.weight(.bold)
+    static let rowTitle = Font.headline.weight(.semibold)
+    static let minimumTarget: CGFloat = 44
+    static let cornerRadius: CGFloat = 18
+
+    enum Spacing {
+        static let small: CGFloat = 8
+        static let medium: CGFloat = 12
+        static let standard: CGFloat = 16
+        static let large: CGFloat = 24
+    }
+}
+
+struct CirrusGlassSurface: ViewModifier {
+    var isSelected = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let outline = RoundedRectangle(cornerRadius: CirrusStyle.cornerRadius)
+        return content
+            .background {
+                if reduceTransparency {
+                    outline.fill(isSelected ? Color(red: 0.04, green: 0.18, blue: 0.20) : Color(white: 0.10))
+                } else {
+                    outline.fill(LinearGradient(
+                        colors: [
+                            isSelected ? CirrusStyle.accent.opacity(0.18) : Color(white: 0.18).opacity(0.62),
+                            Color(white: 0.06).opacity(0.82)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+                }
+            }
+            .clipShape(outline)
+            .overlay {
+                outline.strokeBorder(isSelected ? CirrusStyle.accent : .white.opacity(contrast == .increased ? 0.46 : 0.19))
+                    .allowsHitTesting(false)
+            }
+            .contentShape(outline)
+    }
+}
+
+struct CirrusGlassButtonStyle: ButtonStyle {
+    var isSelected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(minHeight: CirrusStyle.minimumTarget)
+            .modifier(CirrusGlassSurface(isSelected: isSelected || configuration.isPressed))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private extension View {
+    func libraryListRow(top: CGFloat = 0) -> some View {
+        listRowInsets(EdgeInsets(top: top, leading: CirrusStyle.Spacing.standard,
+                                bottom: CirrusStyle.Spacing.medium, trailing: CirrusStyle.Spacing.standard))
+            .listRowSeparator(.hidden)
+            .listRowBackground(CirrusStyle.background)
+    }
+}
+
+private struct LibraryTile<Artwork: View>: View {
+    let title: String
+    @ViewBuilder let artwork: () -> Artwork
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 0) {
+                artwork().accessibilityHidden(true)
+                titleAndChevron
+            }
+            .padding(CirrusStyle.Spacing.standard)
+        } else {
+            HStack(spacing: CirrusStyle.Spacing.small) {
+                artwork().accessibilityHidden(true)
+                titleAndChevron
+                    .padding(.trailing, CirrusStyle.Spacing.standard)
+            }
+        }
+    }
+
+    private var titleAndChevron: some View {
+        HStack(spacing: CirrusStyle.Spacing.small) {
+            Text(verbatim: title)
+                .font(CirrusStyle.rowTitle)
+                .foregroundStyle(CirrusStyle.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, CirrusStyle.Spacing.medium)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(CirrusStyle.accent)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct LibraryBrand: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var wordmark: some View {
+        Text("\(Text(verbatim: "Cirrus").foregroundColor(CirrusStyle.primaryText))\(Text(verbatim: "Retro").foregroundColor(CirrusStyle.accent))")
+            .lineLimit(1)
+    }
+
+    private var mark: some View {
+        PulseMark()
+            .fill(CirrusStyle.accent)
+            .frame(width: 50, height: 22.36)
+            .shadow(color: CirrusStyle.accent.opacity(reduceTransparency ? 0 : 0.28), radius: 7)
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: CirrusStyle.Spacing.medium) {
+                mark
+                wordmark.font(CirrusStyle.brandTitle).fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(spacing: CirrusStyle.Spacing.small) {
+                mark
+                wordmark.font(CirrusStyle.compactBrandTitle).minimumScaleFactor(0.75)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, CirrusStyle.Spacing.medium)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("CirrusRetro")
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct PulseMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        // Waveform outline from Pulse.png, translated to its 720 × 322 foreground bounds.
+        let outline: [CGPoint] = [
+            .init(x: 0, y: 270), .init(x: 116, y: 270), .init(x: 116, y: 0),
+            .init(x: 361, y: 0), .init(x: 361, y: 270), .init(x: 504, y: 270),
+            .init(x: 504, y: 0), .init(x: 720, y: 0), .init(x: 720, y: 52),
+            .init(x: 556, y: 52), .init(x: 556, y: 322), .init(x: 309, y: 322),
+            .init(x: 309, y: 52), .init(x: 168, y: 52), .init(x: 168, y: 322),
+            .init(x: 0, y: 322)
+        ]
+        var path = Path()
+        path.addLines(outline.map {
+            CGPoint(x: rect.minX + $0.x * rect.width / 720, y: rect.minY + $0.y * rect.height / 322)
+        })
+        path.closeSubpath()
+        return path
     }
 }
 

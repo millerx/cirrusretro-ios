@@ -1,0 +1,29 @@
+name: Library presentation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/library-ui.yml'
+      - 'ios/**'
+      - 'scripts/capture-library'
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    if: github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Capture small-screen Library with synthetic packs
+        run: scripts/capture-library "$RUNNER_TEMP/library-capture"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: library-simulator-screenshots
+          path: ${{ runner.temp }}/library-capture/screenshots
+          retention-days: 14
+          if-no-files-found: ignore
