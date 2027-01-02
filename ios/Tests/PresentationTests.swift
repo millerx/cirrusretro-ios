@@ -5,7 +5,7 @@ import XCTest
 
 final class PresentationTests: XCTestCase {
     @MainActor
-    func testLibraryAndSystemScreenshots() async throws {
+    func testLibrarySystemAndGameScreenshots() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let defaultsName = "CirrusRetro.Presentation.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
@@ -61,7 +61,17 @@ final class PresentationTests: XCTestCase {
             }
         }
 
-        if !usingPrivatePacks {
+        if usingPrivatePacks {
+            for collection in model.catalog.collections {
+                let package = try XCTUnwrap(model.catalog.packages[collection.id])
+                guard let disc = collection.manifest.games.first?.soundtracks.first,
+                      let soundtrack = package.soundtracks[disc.id] else { continue }
+                try await capture("Game-\(collection.id)-Local", in: window, size: .large) {
+                    gameTracks(package, soundtrack, cover: nil)
+                }
+            }
+        } else {
+            try await captureSyntheticGame(model, store: store, root: root, window: window)
             let source = try XCTUnwrap(model.catalog.packages["single-vgm"]?.collection)
             let game = try XCTUnwrap(source.manifest.games.first)
             let longGame = PackManifest.Game(
@@ -84,6 +94,114 @@ final class PresentationTests: XCTestCase {
     }
 
     @MainActor
+    private func captureSyntheticGame(_ model: PlayerModel, store: CollectionStore, root: URL, window: UIWindow) async throws {
+        let package = try XCTUnwrap(model.catalog.packages["multi-nsf"])
+        let soundtrack = try XCTUnwrap(package.soundtracks["disc-base"])
+        let scope = SoundtrackSectionID(collection: package.collection.id, soundtrack: soundtrack.manifest.id, section: .music)
+        let position = SoundtrackPosition(section: scope, index: 1)
+        let sequence = try XCTUnwrap(model.catalog.playbackSequence(at: position, collections: store))
+        let player = PlayerSnapshot(playback: PlaybackState(track: sequence.current.track, transport: .playing),
+                                    recording: sequence.current.recording, soundtrackPosition: position)
+        XCTAssertEqual(player.soundtrackPosition, position)
+
+        let study = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "comment-study", withExtension: "jpg",
+                                                            subdirectory: "Packages"))
+        let transport = GameCoverStudyTransport(bytes: try Data(contentsOf: study))
+        let service = ArtworkService(root: root.appendingPathComponent("GameCoverCapture"), transport: transport)
+        let profile = PackManifest.BoxArt(base_url: "https://fi.zophar.net/soundcovers/nintendo-nes-nsf/",
+                                       provider: CoverProvider.zophar.rawValue, rights: "Synthetic capture fixture",
+                                       access: "track-open", index: nil)
+        let available = try XCTUnwrap(CoverRequest(profile, name: "nes_cirrus_synthetic_study.jpg", console: "nes"))
+        let missing = try XCTUnwrap(CoverRequest(profile, name: "nes_cirrus_missing_study.jpg", console: "nes"))
+        let version: UInt64 = 1
+        await service.configure(version, keys: [available.key, missing.key])
+        let opening = TrackOpening(available, version: version)
+        let loaded = await service.cover(available, version: version, opening: opening)
+        let image = try XCTUnwrap(loaded.image)
+        XCTAssertGreaterThan(image.height, image.width)
+        let unavailable = await service.cover(missing, version: version, opening: TrackOpening(missing, version: version))
+        guard case .missing(.http(404), _) = unavailable else {
+            return XCTFail("Expected a synthetic 404")
+        }
+
+        try await capture("Game-Artwork-Music-Playing", in: window, size: .large) {
+            gameTracks(package, soundtrack, cover: loaded, player: player)
+        }
+        try await capture("Game-Artwork-Everything", in: window, size: .large) {
+            gameTracks(package, soundtrack, cover: loaded, section: .everything)
+        }
+        try await capture("Game-Unavailable", in: window, size: .large) {
+            gameTracks(package, soundtrack, cover: unavailable)
+        }
+        try await capture("Game-Loading", in: window, size: .large) {
+            gameTracks(package, soundtrack, cover: nil, artworkEnabled: true)
+        }
+        let longTitle = CollectionCatalog.Soundtrack(manifest: soundtrack.manifest, gameID: soundtrack.gameID,
+                                                     gameTitle: "Signals from the Observatory Beyond the Northern Mountains",
+                                                     music: soundtrack.music)
+        try await capture("Game-Disabled-Long-Title-Accessibility-5", in: window, size: .accessibility5) {
+            gameTracks(package, longTitle, cover: nil)
+        }
+        var music = soundtrack.music
+        let activeTrack = try XCTUnwrap(music.dropFirst(position.index).first)
+        music[position.index] = PackManifest.Track(
+            id: activeTrack.id, title: "Return to the Observatory at Dawn", file: activeTrack.file,
+            index: activeTrack.index, composer: activeTrack.composer,
+            duration_ms: activeTrack.duration_ms, fade_ms: activeTrack.fade_ms, sound_effect: activeTrack.sound_effect
+        )
+        let longTrackTitle = CollectionCatalog.Soundtrack(manifest: soundtrack.manifest, gameID: soundtrack.gameID,
+                                                          gameTitle: soundtrack.gameTitle, music: music)
+        try await capture("Game-Long-Track-Playing-Accessibility-5", in: window, size: .accessibility5, scrollToEnd: true) {
+            gameTracks(package, longTrackTitle, cover: loaded, player: player)
+        }
+
+        let reused = await service.cover(available, version: version, opening: opening)
+        XCTAssertNotNil(reused.image)
+        let paths = await transport.paths
+        XCTAssertEqual(paths, [available.path, missing.path])
+    }
+
+    @MainActor
+    func testGameTrackMetadataUsesKnownFieldsOnly() throws {
+        var track = PackManifest.Track(id: "track", title: "Track", file: "track.nsf", index: 1)
+        func metadata(native: PackageNES? = nil) -> String? {
+            GameTrackRow(track: track, number: 1, native: native, transport: nil) {}.metadata
+        }
+        XCTAssertNil(metadata())
+        track.duration_ms = -1
+        track.fade_ms = 5000
+        XCTAssertNil(metadata())
+        track.composer = "Fixture composer"
+        XCTAssertEqual(metadata(), "Fixture composer")
+        track.duration_ms = 73_000
+        let duration = Duration.seconds(73).formatted(.time(pattern: .minuteSecond))
+        XCTAssertEqual(metadata(), "Fixture composer · \(duration)")
+        track.composer = nil
+        XCTAssertEqual(metadata(), duration)
+
+        var native = try JSONDecoder().decode(PackageNES.self, from: Data(#"{"authors":[],"bodies":[73000],"fades":[]}"#.utf8))
+        track.duration_ms = nil
+        XCTAssertEqual(metadata(native: native), duration)
+        native.bodies = [-1]
+        XCTAssertNil(metadata(native: native))
+        native.bodies = []
+        XCTAssertNil(metadata(native: native))
+    }
+
+    @MainActor
+    private func gameTracks(_ package: CollectionCatalog, _ soundtrack: CollectionCatalog.Soundtrack, cover: CoverResult?,
+                            player: PlayerSnapshot = PlayerSnapshot(), section: SoundtrackSection = .music,
+                            artworkEnabled: Bool = false) -> some View {
+        NavigationStack {
+            GameTrackList(package: package, soundtrack: soundtrack, section: .constant(section),
+                          player: player, busy: false, cover: cover?.image,
+                          artworkDetails: artworkEnabled || cover != nil ? SoundtrackCoverDetails(
+                            provider: .zophar, result: cover, manifest: package.collection.manifest
+                          ) : nil) { _ in }
+        }
+    }
+
+    @MainActor
     private func system(_ model: PlayerModel, _ package: CollectionCatalog) -> some View {
         NavigationStack {
             CollectionView(model: model, package: package, path: .constant(NavigationPath()))
@@ -92,7 +210,7 @@ final class PresentationTests: XCTestCase {
 
     @MainActor
     private func capture<Content: View>(_ name: String, in window: UIWindow, size: DynamicTypeSize,
-                                       @ViewBuilder content: () -> Content) async throws {
+                                       scrollToEnd: Bool = false, @ViewBuilder content: () -> Content) async throws {
         let viewport = CGSize(width: min(window.bounds.width, 375), height: min(window.bounds.height, 667))
         let container = UIViewController()
         container.view.backgroundColor = .black
@@ -114,6 +232,13 @@ final class PresentationTests: XCTestCase {
         // Let visible rows display their predecoded photos.
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(host.view.bounds.size, viewport)
+        if scrollToEnd {
+            let scroll = try XCTUnwrap(scrollView(in: host.view))
+            let end = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+            XCTAssertGreaterThan(end, 0)
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: end), animated: false)
+            try await Task.sleep(for: .milliseconds(300))
+        }
         let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
         let image = renderer.image { _ in
             XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true))
@@ -122,5 +247,26 @@ final class PresentationTests: XCTestCase {
         screenshot.name = "\(name)-\(Int(viewport.width))x\(Int(viewport.height))pt"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+    }
+
+    @MainActor
+    private func scrollView(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView, scroll.contentSize.height > scroll.bounds.height { return scroll }
+        return view.subviews.lazy.compactMap { self.scrollView(in: $0) }.first
+    }
+}
+
+private actor GameCoverStudyTransport: ArtworkTransport {
+    let bytes: Data
+    var paths: [String] = []
+
+    init(bytes: Data) { self.bytes = bytes }
+
+    func fetch(_ request: CoverRequest, conditions: ArtworkHeaders) async throws -> ArtworkResponse {
+        paths.append(request.path)
+        if request.path.hasSuffix("nes_cirrus_missing_study.jpg") {
+            return ArtworkResponse(status: 404, headers: ["cache-control": "max-age=3600"])
+        }
+        return ArtworkResponse(status: 200, headers: ["content-type": "image/jpeg", "cache-control": "max-age=3600"], bytes: bytes)
     }
 }

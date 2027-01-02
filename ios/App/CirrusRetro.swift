@@ -495,45 +495,17 @@ private struct SoundtrackView: View {
     var body: some View {
         let collection = package.collection
         let demand = coverDemand
-        let hasMusicSection = collection.manifest.usesNativeCatalog
-        let shownSection = hasMusicSection ? section : .everything
-        let scope = SoundtrackSectionID(collection: collection.id, soundtrack: soundtrack.manifest.id,
-                                        section: shownSection)
-        let tracks = soundtrack.tracks(in: shownSection)
-        List {
-            if model.showsArtwork(collection) {
-                NavigationLink {
-                    ArtworkCredits(manifest: collection.manifest)
-                } label: {
-                    SoundtrackCover(name: soundtrack.gameTitle, provider: package.covers[soundtrack.gameID]?.provider,
-                                    result: coverResult(for: demand))
-                }
-            }
-            if hasMusicSection {
-                Picker("Soundtrack section", selection: $section) {
-                    ForEach(SoundtrackSection.allCases, id: \.self) { section in
-                        Text(section.rawValue).tag(section)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
-            if shownSection == .music {
-                if tracks.isEmpty {
-                    Text("No tracks in Music").foregroundStyle(.secondary)
-                } else {
-                    Button("Play Music") {
-                        model.chooseTrack(at: SoundtrackPosition(section: scope, index: 0))
-                        showPlayback()
-                    }
-                    .disabled(model.busy)
-                }
-            }
-            ForEach(tracks.indices, id: \.self) { index in
-                PackageTrackRow(model: model, collection: collection, track: tracks[index],
-                                position: SoundtrackPosition(section: scope, index: index), showPlayback: showPlayback)
-            }
+        let artworkEnabled = model.showsArtwork(collection)
+        let result = artworkEnabled ? coverResult(for: demand) : nil
+        GameTrackList(package: package, soundtrack: soundtrack, section: $section,
+                      player: model.player, busy: model.busy, cover: result?.image,
+                      artworkDetails: artworkEnabled ? SoundtrackCoverDetails(
+                        provider: package.covers[soundtrack.gameID]?.provider,
+                        result: result, manifest: collection.manifest
+                      ) : nil) { position in
+            model.chooseTrack(at: position)
+            showPlayback()
         }
-        .navigationTitle(soundtrack.manifest.title)
         // Only an opened track page owns a request. Scrolling and changing
         // sections must not trigger new cache reads or network requests.
         .task(id: demand) {
@@ -555,6 +527,202 @@ private struct SoundtrackView: View {
     private var coverDeadline: Date? {
         guard case .loaded(_, let deadline) = cover?.result else { return nil }
         return deadline
+    }
+}
+
+struct GameTrackList: View {
+    let package: CollectionCatalog
+    let soundtrack: CollectionCatalog.Soundtrack
+    @Binding var section: SoundtrackSection
+    let player: PlayerSnapshot
+    let busy: Bool
+    let cover: CGImage?
+    let artworkDetails: SoundtrackCoverDetails?
+    let play: (SoundtrackPosition) -> Void
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let collection = package.collection
+        let hasMusicSection = collection.manifest.usesNativeCatalog
+        let shownSection = hasMusicSection ? section : .everything
+        let scope = SoundtrackSectionID(collection: collection.id, soundtrack: soundtrack.manifest.id,
+                                        section: shownSection)
+        let tracks = soundtrack.tracks(in: shownSection)
+        ScrollView {
+            GameCoverHeader(image: cover)
+            VStack(alignment: .leading, spacing: CirrusStyle.Spacing.medium) {
+                title
+                if hasMusicSection {
+                    sectionSelector
+                }
+                if shownSection == .music {
+                    if tracks.isEmpty {
+                        Text("No tracks in Music")
+                            .foregroundStyle(CirrusStyle.secondaryText)
+                    } else {
+                        Button {
+                            play(SoundtrackPosition(section: scope, index: 0))
+                        } label: {
+                            Label("Play music", systemImage: "play.fill")
+                                .font(CirrusStyle.rowTitle)
+                                .foregroundStyle(CirrusStyle.background)
+                                .padding(CirrusStyle.Spacing.small)
+                                .frame(maxWidth: .infinity, minHeight: CirrusStyle.minimumTarget)
+                                .background(CirrusStyle.accent, in: RoundedRectangle(cornerRadius: CirrusStyle.cornerRadius))
+                                .contentShape(RoundedRectangle(cornerRadius: CirrusStyle.cornerRadius))
+                        }
+                        .buttonStyle(.plain)
+                        .opacity(busy ? 0.5 : 1)
+                        .disabled(busy)
+                    }
+                }
+                artworkDetails
+                LazyVStack(spacing: 0) {
+                    ForEach(tracks.indices, id: \.self) { index in
+                        let track = tracks[index]
+                        let position = SoundtrackPosition(section: scope, index: index)
+                        let transport = player.transport(recordingID: collection.recordingID(for: track),
+                                                         track: track.playerIndex, generation: collection.generation,
+                                                         position: position)
+                        GameTrackRow(track: track, number: index + 1,
+                                     native: collection.metadata[track.file]?.packageNES,
+                                     transport: transport) { play(position) }
+                            .disabled(busy)
+                        if index + 1 < tracks.count {
+                            Rectangle()
+                                .fill(.white.opacity(contrast == .increased ? 0.32 : 0.18))
+                                .frame(height: 1)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, CirrusStyle.Spacing.standard)
+            .padding(.bottom, CirrusStyle.Spacing.large)
+        }
+        .background(CirrusStyle.background.ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
+        .tint(CirrusStyle.accent)
+        .navigationTitle("Tracks")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(CirrusStyle.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+    }
+
+    private var title: some View {
+        VStack(alignment: .leading, spacing: CirrusStyle.Spacing.small) {
+            Text(verbatim: soundtrack.gameTitle)
+                .font(CirrusStyle.brandTitle)
+                .foregroundStyle(CirrusStyle.primaryText)
+                .accessibilityAddTraits(.isHeader)
+            if (package.games[soundtrack.gameID]?.soundtracks.count ?? 0) > 1 {
+                Text(verbatim: soundtrack.manifest.title)
+                    .font(.subheadline)
+                    .foregroundStyle(CirrusStyle.secondaryText)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var sectionSelector: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: CirrusStyle.Spacing.small))
+            : AnyLayout(HStackLayout(spacing: CirrusStyle.Spacing.small))
+        return layout {
+            ForEach(SoundtrackSection.allCases, id: \.self) { candidate in
+                Button {
+                    section = candidate
+                } label: {
+                    Text(candidate.rawValue)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(section == candidate ? CirrusStyle.accent : CirrusStyle.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(CirrusStyle.Spacing.small)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(CirrusGlassButtonStyle(isSelected: section == candidate))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Soundtrack section")
+    }
+
+}
+
+struct GameTrackRow: View {
+    let track: PackManifest.Track
+    let number: Int
+    let native: PackageNES?
+    let transport: PlaybackState.Transport?
+    let play: () -> Void
+
+    var metadata: String? {
+        let index = track.playerIndex
+        let nativeDuration = native.flatMap { $0.bodies.indices.contains(index) ? $0.bodies[index] : nil }
+        let duration = (nativeDuration ?? track.duration_ms).flatMap { milliseconds in
+            milliseconds >= 0
+                ? Duration.milliseconds(milliseconds).formatted(.time(pattern: .minuteSecond))
+                : nil
+        }
+        let fields = [track.composer, duration].compactMap { $0 }.filter { !$0.isEmpty }
+        return fields.isEmpty ? nil : fields.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let current = transport != nil
+        let subtitle = metadata
+        Button(action: play) {
+            HStack(alignment: .firstTextBaseline, spacing: CirrusStyle.Spacing.medium) {
+                Group {
+                    switch transport {
+                    case .playing: Image(systemName: "waveform")
+                    case .paused: Image(systemName: "pause.fill")
+                    default: Text(number, format: .number.grouping(.never)).monospacedDigit()
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(current ? CirrusStyle.accent : CirrusStyle.secondaryText)
+                .frame(minWidth: 24, alignment: .leading)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: track.title)
+                        .font(CirrusStyle.rowTitle)
+                        .foregroundStyle(current ? CirrusStyle.accent : CirrusStyle.primaryText)
+                    if let subtitle {
+                        Text(verbatim: subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(CirrusStyle.secondaryText)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, CirrusStyle.Spacing.small)
+            .padding(.horizontal, CirrusStyle.Spacing.medium)
+            .frame(minHeight: CirrusStyle.minimumTarget)
+            .modifier(GameTrackSurface(isCurrent: current))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Track \(number), \(track.title)"))
+        .accessibilityValue(Text(verbatim: [subtitle, transport?.rawValue].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityAddTraits(current ? .isSelected : [])
+    }
+}
+
+private struct GameTrackSurface: ViewModifier {
+    let isCurrent: Bool
+
+    func body(content: Content) -> some View {
+        if isCurrent {
+            content.modifier(CirrusGlassSurface(isSelected: true))
+        } else {
+            content.contentShape(Rectangle())
+        }
     }
 }
 

@@ -41,22 +41,6 @@ struct ArtworkSettings: View {
     }
 }
 
-private struct Thumbnail: View {
-    let image: CGImage?
-    let label: String
-    let symbol: String
-    var body: some View {
-        if let image {
-            Image(decorative: image, scale: 1)
-                .resizable().scaledToFit()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: label))
-        } else {
-            Image(systemName: symbol).foregroundStyle(.secondary).accessibilityHidden(true)
-        }
-    }
-}
-
 struct CirrusArtworkFade: ViewModifier {
     let startPoint: UnitPoint
     let endPoint: UnitPoint
@@ -139,10 +123,41 @@ struct ConsoleArtwork: View {
     }
 }
 
-struct SoundtrackCover: View {
-    let name: String
+struct GameCoverHeader: View {
+    let image: CGImage?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        Color.clear
+            .frame(height: 176)
+            .overlay {
+                ZStack {
+                    if let image {
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    } else {
+                        if !reduceTransparency {
+                            LinearGradient(colors: [Color(red: 0.10, green: 0.09, blue: 0.23), .black],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                        }
+                        Image(systemName: "gamecontroller")
+                            .font(.system(size: 38, weight: .light))
+                            .foregroundStyle(CirrusStyle.violet)
+                    }
+                }
+                .clipped()
+                .modifier(CirrusArtworkFade(startPoint: .top, endPoint: .bottom))
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+struct SoundtrackCoverDetails: View {
     let provider: CoverProvider?
     let result: CoverResult?
+    let manifest: PackManifest
     private var hostName: String { provider == .zophar ? "Zophar’s Domain" : "Libretro" }
 
     private func reason(_ issue: CoverResult.Issue) -> String {
@@ -169,11 +184,8 @@ struct SoundtrackCover: View {
     }
 
     var body: some View {
-        HStack(spacing: 16) {
-            Thumbnail(image: result?.image, label: "Box art for \(name) from \(provider?.rawValue ?? hostName)", symbol: "gamecontroller")
-                .frame(width: 104, height: 132)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: name).font(.headline)
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: CirrusStyle.Spacing.small) {
                 if let result {
                     if case .missing(let issue, let retry) = result {
                         Text(verbatim: reason(issue)).font(.subheadline)
@@ -193,10 +205,16 @@ struct SoundtrackCover: View {
                 if let provider {
                     Text("\(provider.rawValue) · Private US identification only").font(.caption)
                 }
-                Text("Artwork credits").font(.subheadline).foregroundStyle(.secondary)
+                NavigationLink("Artwork credits") { ArtworkCredits(manifest: manifest) }
+                    .frame(minHeight: CirrusStyle.minimumTarget, alignment: .leading)
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text("Artwork details")
+                .frame(minHeight: CirrusStyle.minimumTarget, alignment: .leading)
         }
+        .font(.subheadline)
+        .foregroundStyle(CirrusStyle.secondaryText)
     }
 }
 
