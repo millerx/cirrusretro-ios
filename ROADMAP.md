@@ -25,6 +25,7 @@ The primary objective is personal installation and ongoing use on the owner's iP
 | Artwork support (complete) | 0.5.11 |
 | M6A · Visual identity | 0.6.0 |
 | M6B · System game list | 0.6.1 |
+| M6C · Game track list | 0.6.2 |
 
 Each personal TestFlight delivery gets a fresh build number, including deliveries for the same app version. For each major milestone, deliver the reviewed and tested feature revision to the owner's iPhone before merge. The owner verifies that build on the device and explicitly confirms acceptance. Agents may then merge under AGENTS.md without separate approval. Agents may also approve eligible protected owner-testflight deployments.
 
@@ -104,4 +105,5 @@ See [BACKLOG.md](BACKLOG.md) for maintenance deadlines, deferred work and follow
 | Maintenance · Playback simplification (complete) | 0.5.10 | Retire custom queues and Up Next. Selecting a track starts a sequence scoped to its soundtrack’s Music or Everything section. Verify in-app and system transport, listening preferences, and an in-place upgrade on the owner’s iPhone. |
 | Artwork support | 0.5.11 | [Cirruspack v3](docs/artwork.md), embedded console photos, optional private Libretro and verified NES Zophar track-page thumbnails and offline credits. Verify in-place upgrades, offline playback and privacy controls on iPhone. |
 | M6A · Visual identity (complete) | 0.6.0 | Establish the [CirrusRetro design system](docs/ux.md) and apply it to Library. The owner accepted build 32 on iPhone and [PR #26](https://github.com/millerx/cirrusretro-ios/pull/26) merged. |
-| M6B · System game list | 0.6.1 | Extend the [design system](docs/ux.md) to System with a fading console photograph, full system name, game search, and compact text-only rows. Verify with synthetic small-screen and accessibility simulator captures. On the owner’s iPhone, confirm the in-place upgrade, search, direct track navigation for single-soundtrack games, and playback before merge. Game and Now Playing treatments remain deferred. |
+| M6B · System game list | 0.6.1 | Extend the [design system](docs/ux.md) to System with a fading console photograph, full system name, game search, and compact text-only rows. Verify with synthetic small-screen and accessibility simulator captures. On the owner’s iPhone, confirm the in-place upgrade, search, direct track navigation for single-soundtrack games, and playback. The owner accepted build 34 and [PR #27](https://github.com/millerx/cirrusretro-ios/pull/27) merged. |
+| M6C · Game track list | 0.6.2 | Extend the [design system](docs/ux.md) to Game with a fixed-height cover, full game title, section controls, and compact track rows that show available metadata and the active position. Verify the compact and accessibility simulator captures, then confirm in-place upgrade, artwork states, VoiceOver and section playback on the owner’s iPhone. Now Playing design remains deferred. |
