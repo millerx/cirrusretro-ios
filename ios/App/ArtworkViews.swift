@@ -81,13 +81,14 @@ struct ConsoleArtwork: View {
     var body: some View {
         let compact = typeSize.isAccessibilitySize
         Color.clear
-            .frame(width: compact ? 56 : 130, height: compact ? 64 : 108)
+            .frame(width: compact ? 96 : 130, height: compact ? 46 : 108, alignment: .leading)
             .overlay {
                 if let image {
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFit()
-                        .padding(.leading, CirrusStyle.Spacing.small)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, compact ? 0 : CirrusStyle.Spacing.small)
                         .modifier(CirrusArtworkFade(startPoint: .leading, endPoint: .trailing))
                 } else {
                     Image(systemName: "gamecontroller")

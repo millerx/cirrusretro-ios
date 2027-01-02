@@ -54,6 +54,7 @@ final class PresentationTests: XCTestCase {
             let container = UIViewController()
             container.view.backgroundColor = .black
             container.traitOverrides.horizontalSizeClass = .compact
+            container.traitOverrides.preferredContentSizeCategory = size.isAccessibilitySize ? .accessibilityExtraExtraExtraLarge : .large
             let host = UIHostingController(rootView: PlayerView(model: model).dynamicTypeSize(size))
             container.addChild(host)
             container.view.addSubview(host.view)

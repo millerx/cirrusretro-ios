@@ -15,7 +15,7 @@ M6A applies these conventions to the iPhone Library. The System, Game and Now Pl
 - Layer a dark translucent gradient over black with a thin border. Use an opaque surface with Reduce Transparency and stronger borders with Increase Contrast.
 - Use a cyan border and tinted fill for pressed or selected glass controls. Persistent selections also need the accessibility selected trait. Keep hit targets at least 44 by 44 points and include the full visible row in the hit region.
 - Use a one-direction artwork mask so photographs fade into the adjacent surface. Keep titles on the dark text side. The Library uses embedded console photos when available and a controller glyph when a photo is absent. Decorative images and chevrons are hidden from VoiceOver because the row's name already identifies its destination.
-- At accessibility text sizes, reserve more of the row for text by narrowing the artwork. Let rows grow vertically. Stack the brand mark above the wordmark when the horizontal lockup runs out of room. Use native navigation, search, and safe areas.
+- At accessibility text sizes, move the artwork above the title to give console names the full row width. Let rows grow vertically and keep decorative chevrons small. Stack the brand mark above a single-line wordmark when the horizontal lockup runs out of room. Use native navigation, search, and safe areas.
 
 ## Screen conventions
 

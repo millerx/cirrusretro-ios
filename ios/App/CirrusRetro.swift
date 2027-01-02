@@ -155,6 +155,7 @@ enum CirrusStyle {
     static let primaryText = Color(white: 0.96)
     static let secondaryText = Color(white: 0.72)
     static let brandTitle = Font.largeTitle.weight(.bold)
+    static let compactBrandTitle = Font.title2.weight(.bold)
     static let rowTitle = Font.headline.weight(.semibold)
     static let minimumTarget: CGFloat = 44
     static let cornerRadius: CGFloat = 18
@@ -221,10 +222,26 @@ private extension View {
 private struct LibraryTile<Artwork: View>: View {
     let title: String
     @ViewBuilder let artwork: () -> Artwork
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 0) {
+                artwork().accessibilityHidden(true)
+                titleAndChevron
+            }
+            .padding(CirrusStyle.Spacing.standard)
+        } else {
+            HStack(spacing: CirrusStyle.Spacing.small) {
+                artwork().accessibilityHidden(true)
+                titleAndChevron
+                    .padding(.trailing, CirrusStyle.Spacing.standard)
+            }
+        }
+    }
+
+    private var titleAndChevron: some View {
         HStack(spacing: CirrusStyle.Spacing.small) {
-            artwork().accessibilityHidden(true)
             Text(verbatim: title)
                 .font(CirrusStyle.rowTitle)
                 .foregroundStyle(CirrusStyle.primaryText)
@@ -232,11 +249,10 @@ private struct LibraryTile<Artwork: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, CirrusStyle.Spacing.medium)
             Image(systemName: "chevron.right")
-                .font(.subheadline.weight(.semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(CirrusStyle.accent)
                 .accessibilityHidden(true)
         }
-        .padding(.trailing, CirrusStyle.Spacing.standard)
     }
 }
 
@@ -245,7 +261,7 @@ private struct LibraryBrand: View {
 
     private var wordmark: some View {
         Text("\(Text(verbatim: "Cirrus").foregroundColor(CirrusStyle.primaryText))\(Text(verbatim: "Retro").foregroundColor(CirrusStyle.accent))")
-            .font(CirrusStyle.brandTitle)
+            .lineLimit(1)
     }
 
     private var mark: some View {
@@ -259,11 +275,11 @@ private struct LibraryBrand: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: CirrusStyle.Spacing.medium) {
                 mark
-                wordmark.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                wordmark.font(CirrusStyle.brandTitle).fixedSize(horizontal: true, vertical: false)
             }
             VStack(spacing: CirrusStyle.Spacing.small) {
                 mark
-                wordmark.fixedSize(horizontal: false, vertical: true)
+                wordmark.font(CirrusStyle.compactBrandTitle).minimumScaleFactor(0.75)
             }
         }
         .frame(maxWidth: .infinity)
